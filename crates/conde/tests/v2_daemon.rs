@@ -4373,6 +4373,76 @@ fn a_live_vm_agent_sends_no_online_event() {
     );
 }
 
+/// A publish whose answer is lost on a connection that stays up is resent on that connection
+/// with the same key and completes, with no reconnect and no restart.
+#[test]
+fn a_publish_whose_answer_is_lost_completes_on_the_same_connection() {
+    let tuning = Tuning {
+        call_timeout: Duration::from_secs(1),
+        ..fast()
+    };
+    let board = FakeBoard::start();
+    let mut a = Host::tuned("kdobmayer", "homepc", tuning);
+    a.enroll(&board);
+    a.start();
+    a.migrate(&board);
+    a.claude("worker", "s-worker");
+    wait_for("connected", || (a.status() == "connected").then_some(()));
+    let connections = board.connections("homepc");
+
+    board.lose_answer("mailbox.publish");
+    let pending = a.publish("worker");
+    assert_eq!(pending["state"], "publishing", "{pending}");
+    let op_id = pending["op_id"].as_str().unwrap().to_string();
+
+    let state = || -> String {
+        sql(&a)
+            .query_row(
+                "SELECT state FROM publications WHERE shared_name = 'worker'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    wait_for("published on the same connection", || {
+        (state() == "published").then_some(())
+    });
+    assert_eq!(board.connections("homepc"), connections, "no reconnect");
+    let keys: Vec<String> = board
+        .capture("homepc")
+        .iter()
+        .filter_map(|f| serde_json::from_str::<Value>(f).ok())
+        .filter(|v| v["op"] == "mailbox.publish")
+        .map(|v| {
+            v["idempotency_key"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert!(
+        keys.len() >= 2 && keys.iter().all(|k| *k == op_id),
+        "{keys:?}"
+    );
+    assert_eq!(
+        board
+            .mailboxes()
+            .iter()
+            .filter(|m| m.owner == "kdobmayer" && m.name == "worker")
+            .count(),
+        1,
+        "applied once"
+    );
+    let op_state: String = sql(&a)
+        .query_row(
+            "SELECT state FROM board_ops WHERE op_id = ?1",
+            [&op_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(op_state, "done");
+}
+
 /// A rename whose answer is lost and whose daemon dies before the local write resumes with the
 /// same key and completes: the publication has the new name at the new generation, the same
 /// mailbox, and the board applied the rename once. While it is pending, another rename,

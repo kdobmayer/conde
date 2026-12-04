@@ -848,7 +848,7 @@ fn publish_unpublish_boards_whoami_and_doctor() {
     );
     assert_eq!(
         out,
-        "publishing slow on dakai is pending (op 01OP): dakai did not answer; the daemon completes it when it reconnects, and conde doctor shows it until then\n"
+        "publishing slow on dakai is pending (op 01OP): dakai did not answer; the daemon retries it until dakai answers, and conde doctor shows it until then\n"
     );
     // publication always names its board; the default board does not apply
     let (ok, _, err) = r.conde(&["publish", "worker"]);
@@ -883,7 +883,7 @@ fn publish_unpublish_boards_whoami_and_doctor() {
     assert!(ok);
     assert_eq!(
         out,
-        "renaming slow's publication on dakai is pending (op 01OR): dakai did not answer; the daemon completes it when it reconnects, and conde doctor shows it until then\n"
+        "renaming slow's publication on dakai is pending (op 01OR): dakai did not answer; the daemon retries it until dakai answers, and conde doctor shows it until then\n"
     );
     d.take();
 

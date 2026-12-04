@@ -2,7 +2,7 @@
 //! of routes, the resumable board ops, and the task that hands outcomes to the client's book.
 //! A board that is fenced, revoked or refused stops alone; the daemon keeps running.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -22,6 +22,11 @@ use crate::util::{iso_from_ms, now_ms};
 
 /// How often a board's task hands outcomes to the book and checks its connection.
 const DRAIN_EVERY: Duration = Duration::from_millis(20);
+
+/// While connected, pending board ops are resent after this delay, doubled per unanswered
+/// round up to [`RETRY_MAX`], so a lost answer heals without a reconnect.
+const RETRY_MIN: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// Where a board's connection stands, for `doctor` and the resolver.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +76,21 @@ pub struct BoardConn {
     /// Held while a rename is sent and settled and while a kind sync rereads and sends, so a
     /// sync never publishes a name a rename is moving away from.
     pub(crate) renames: tokio::sync::Mutex<()>,
+    /// Ids of the board ops a send is in flight for; a retry round skips them.
+    sending: Mutex<HashSet<String>>,
+}
+
+/// An op marked in flight on its board until dropped.
+pub(crate) struct Sending(Arc<BoardConn>, String);
+
+impl Drop for Sending {
+    fn drop(&mut self) {
+        self.0
+            .sending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.1);
+    }
 }
 
 impl BoardConn {
@@ -95,7 +115,17 @@ impl BoardConn {
             relay: super::relay::Relay::default(),
             signin: super::relay::SignInCheck::default(),
             renames: tokio::sync::Mutex::new(()),
+            sending: Mutex::default(),
         }
+    }
+
+    /// Marks `op_id` in flight; None when a send of it already is.
+    pub(crate) fn sending(self: &Arc<Self>, op_id: &str) -> Option<Sending> {
+        self.sending
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(op_id.to_string())
+            .then(|| Sending(self.clone(), op_id.to_string()))
     }
 
     pub fn status(&self) -> Status {
@@ -307,11 +337,14 @@ pub fn start(core: &Arc<Core>, conn: &Arc<BoardConn>) {
         .spawn(run(Arc::downgrade(core), conn.clone(), client));
 }
 
-/// The board's task: per connection, resume its pending ops and reconcile its routes; hand
-/// outcomes to the book whenever it has room; stop the origin when the client stops.
+/// The board's task: per connection, resume its pending ops and reconcile its routes; while
+/// connected, resend ops still pending with backoff; hand outcomes to the book whenever it has
+/// room; stop the origin when the client stops.
 async fn run(core: Weak<Core>, conn: Arc<BoardConn>, client: BridgeClient) {
     let mut seen_connects = 0;
     let mut mine_retry = tokio::time::Instant::now();
+    let mut retry_delay = RETRY_MIN;
+    let mut retry_at = tokio::time::Instant::now();
     loop {
         let Some(core) = core.upgrade() else { return };
         // replaced by a reload, or forgotten: this connection fences itself off
@@ -345,19 +378,34 @@ async fn run(core: Weak<Core>, conn: Arc<BoardConn>, client: BridgeClient) {
             });
             return;
         }
-        if client.state() == BridgeState::Connected && client.connects() != seen_connects {
-            seen_connects = client.connects();
-            let pending = core
+        let fresh = client.connects() != seen_connects;
+        if client.state() == BridgeState::Connected
+            && (fresh || tokio::time::Instant::now() >= retry_at)
+        {
+            if fresh {
+                seen_connects = client.connects();
+                tokio::spawn(super::publish::sync_kinds(core.clone(), conn.clone()));
+            }
+            let pending: Vec<BoardOp> = core
                 .local_tx(|tx| Ok(tx.pending_ops(Some(&conn.alias))?))
-                .unwrap_or_default();
-            tokio::spawn(super::publish::sync_kinds(core.clone(), conn.clone()));
-            for op in pending
+                .unwrap_or_default()
                 .into_iter()
                 .filter(|o| o.kind != BoardOpKind::Migrate)
-            {
+                .collect();
+            retry_delay = if fresh || pending.is_empty() {
+                RETRY_MIN
+            } else {
+                (retry_delay * 2).min(RETRY_MAX)
+            };
+            retry_at = tokio::time::Instant::now() + retry_delay;
+            for op in pending {
+                let Some(sending) = conn.sending(&op.op_id) else {
+                    continue;
+                };
                 let core = core.clone();
                 let conn = conn.clone();
                 tokio::spawn(async move {
+                    let _sending = sending;
                     let _held = if op.kind == BoardOpKind::Rename {
                         Some(conn.renames.lock().await)
                     } else {
@@ -553,7 +601,8 @@ pub enum OpOutcome {
     Done(Value, Option<u64>),
     /// The board refused it for good.
     Refused(ErrorCode, String),
-    /// Not answered (offline, lost response): stays pending and is resumed on connect.
+    /// Not answered (offline, lost response): stays pending and is resent on connect and,
+    /// while connected, with backoff.
     Pending(String),
 }
 

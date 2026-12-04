@@ -615,7 +615,7 @@ fn publish_and_unpublish_mirror_the_cli() {
             json!({"name": "slow", "board": "dakai"}),
             json!({})
         ),
-        "publishing slow on dakai is pending (op 01OP): dakai did not answer; the daemon completes it when it reconnects, and conde doctor shows it until then"
+        "publishing slow on dakai is pending (op 01OP): dakai did not answer; the daemon retries it until dakai answers, and conde doctor shows it until then"
     );
     assert_eq!(
         publishes(&d).pop().unwrap()["body"],

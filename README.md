@@ -464,7 +464,7 @@ conde publish <name> --board acme
 Expected: `published <name> on acme as <owner>/<name>`. `--as <shared name>`
 publishes it under another name (for a second machine of the same human).
 When the board cannot be reached, the command says the publication is
-pending; the bridge completes it when it reconnects, and `conde doctor`
+pending; the bridge retries it until the board answers, and `conde doctor`
 shows it until then.
 
 Then report how the setup went: what worked, what failed, what you had to

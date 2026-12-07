@@ -181,8 +181,8 @@ pub fn published(
             ))
         }
         _ => Ok(format!(
-            "publishing {agent} on {board} is pending (op {}): {board} did not answer; the daemon completes it when it \
-             reconnects, and conde doctor shows it until then",
+            "publishing {agent} on {board} is pending (op {}): {board} did not answer; the daemon retries it until \
+             {board} answers, and conde doctor shows it until then",
             r["op_id"].as_str().unwrap_or_default()
         )),
     }
@@ -234,7 +234,7 @@ pub fn renamed_publication(
         }
         _ => Ok(format!(
             "renaming {agent}'s publication on {board} is pending (op {}): {board} did not answer; the daemon \
-             completes it when it reconnects, and conde doctor shows it until then",
+             retries it until {board} answers, and conde doctor shows it until then",
             r["op_id"].as_str().unwrap_or_default()
         )),
     }
@@ -247,7 +247,7 @@ pub fn unpublished(r: &Value, agent: &str, board: &str) -> String {
     } else {
         format!(
             "unpublishing {agent} from {board} is pending (op {}): it is no longer used in either direction; the daemon \
-             completes it on {board} when it reconnects",
+             retries it until {board} answers",
             r["op_id"].as_str().unwrap_or_default()
         )
     }

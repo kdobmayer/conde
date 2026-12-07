@@ -254,22 +254,22 @@ for a human); `from` is dropped. A request carrying a harness address never leav
   2. `mailbox.publish` on X with that key;
   3. one local transaction stores `mailbox_id` and `route_generation`, sets the state to `published`,
      and marks the op `done`.
-  After a crash or a lost response, the daemon resumes every `pending` op on its next connect with
-  the same key, and the server replays its stored answer. While a publish op is pending on a board, a
-  notify for a mailbox the daemon does not know yet is reported `failed` with reason
-  `recipient unavailable`, which the board retries after its backoff, never `refused`. Publishing
-  needs the board online: when it cannot be reached, the command reports that the op is pending, and
-  `doctor` shows it until it completes. Publishing again under the same shared name is a no-op. A
-  different `--as` while published is refused (`worker is published on dakai as worker; unpublish
-  first`). A second publish or unpublish while one is pending for the same agent is refused and
+  After a crash or a lost response, the daemon resumes every `pending` op on its next connect, and
+  while connected resends it with backoff (5 s doubling to 60 s), with the same key, and the server
+  replays its stored answer. While a publish op is pending on a board, a notify for a mailbox the
+  daemon does not know yet is reported `failed` with reason `recipient unavailable`, which the board
+  retries after its backoff, never `refused`. Publishing needs the board online: when it cannot be
+  reached, the command reports that the op is pending, and `doctor` shows it until it completes.
+  Publishing again under the same shared name is a no-op. A different `--as` while published is
+  refused (`worker is published on dakai as worker; unpublish first`). A second publish or unpublish while one is pending for the same agent is refused and
   names the pending op.
 - `unpublish <agent> --board X`: the human, or the agent itself (shrinking exposure is always
   allowed). One local transaction writes the op and sets the row to `unpublishing`, which stops
   inbound admission and outbound use at once. Then `mailbox.unpublish {mailbox_id,
   expected_generation}` runs. On success the row is deleted. A generation mismatch means the mailbox
   moved meanwhile: the local row is deleted and the new owner's route is untouched. A failed call
-  stays pending and is resumed on every (re)connect. A notification already injected cannot be
-  recalled.
+  stays pending and is resent on every (re)connect and, while connected, with backoff. A
+  notification already injected cannot be recalled.
 - Reconciliation: on connect (`mailbox.mine`) and on every `routes` frame, the daemon updates its
   rows before it injects any further job from that connection. A local publication the board no
   longer routes here (taken by another host, unpublished, unbound by an admin) is deleted and reported

@@ -277,6 +277,7 @@ pub async fn publish(core: &Arc<Core>, req: &Request) -> Result<Value, Refusal> 
         by = caller(core, req),
         "publish"
     );
+    let _sending = conn.sending(&op.op_id);
     let outcome = board::send_op(&conn, &op, wait(core)).await;
     let state = board::finish_op(core, &conn, &op, outcome)?;
     let p = board::publication_of(core, &alias, &agent.id);
@@ -452,6 +453,7 @@ pub async fn unpublish(core: &Arc<Core>, req: &Request) -> Result<Value, Refusal
         by = caller(core, req),
         "unpublish"
     );
+    let _sending = conn.sending(&op.op_id);
     let outcome = board::send_op(&conn, &op, wait(core)).await;
     let state = board::finish_op(core, &conn, &op, outcome)?;
     Ok(json!({"board": alias, "agent": agent.name, "state": state, "op_id": op.op_id}))
@@ -536,6 +538,7 @@ pub async fn rename(core: &Arc<Core>, req: &Request) -> Result<Value, Refusal> {
         by = caller(core, req),
         "rename"
     );
+    let _sending = conn.sending(&op.op_id);
     let outcome = board::send_op(&conn, &op, wait(core)).await;
     let state = board::finish_op(core, &conn, &op, outcome)?;
     let p = board::publication_of(core, &alias, &agent.id);

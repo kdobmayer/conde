@@ -119,6 +119,8 @@ struct St {
     lose_response: HashSet<String>,
     /// Ops committed without an answer.
     silent: HashSet<String>,
+    /// The next answer of these ops is not sent; the connection stays up.
+    silent_once: HashSet<String>,
     /// Ops whose answer follows a routes snapshot taken before the op ran.
     stale_routes_before: HashSet<String>,
     /// Hosts whose connection closes right after the next notify pushed to them; they are
@@ -716,6 +718,12 @@ impl FakeBoard {
         self.lock().lose_response.insert(op.into());
     }
 
+    /// The board commits the next `op` but sends no answer; the connection stays up and the
+    /// op's later requests are answered.
+    pub fn lose_answer(&self, op: &str) {
+        self.lock().silent_once.insert(op.into());
+    }
+
     /// Frames and RPC bodies the host sent, in order.
     pub fn capture(&self, host: &str) -> Vec<String> {
         self.lock()
@@ -1085,7 +1093,7 @@ fn handle_frame(s: &mut St, host: &str, instance: &str, text: &str) -> Vec<Reply
             if s.lose_response.remove(&op) {
                 return vec![Reply::Drop];
             }
-            if s.silent.contains(&op) {
+            if s.silent.contains(&op) || s.silent_once.remove(&op) {
                 return Vec::new();
             }
             if let Some((from, owner, name, text)) = s.dm_after.remove(&op) {

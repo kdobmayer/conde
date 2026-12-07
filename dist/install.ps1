@@ -12,7 +12,7 @@
     $ProgressPreference = 'SilentlyContinue'
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-    $base = if ($env:CONDE_DIST_BASE_URL) { $env:CONDE_DIST_BASE_URL.TrimEnd('/') } else { 'https://storage.googleapis.com/conde-cloud-dist' }
+    $base = if ($env:CONDE_DIST_BASE_URL) { $env:CONDE_DIST_BASE_URL.TrimEnd('/') } else { 'https://conde.cloud/dist' }
     # out of AppData: a packaged app's shells (the Claude desktop app) see new files there redirected
     $dir = if ($env:CONDE_INSTALL_DIR) { $env:CONDE_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.conde\bin' }
     $legacy = if ($env:CONDE_INSTALL_DIR -or -not $env:LOCALAPPDATA) { $null } else { Join-Path $env:LOCALAPPDATA 'conde\bin' }

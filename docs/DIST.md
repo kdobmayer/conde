@@ -16,8 +16,11 @@ reads the same files.
 
 ## Files
 
-Releases live in the public GCS bucket `conde-cloud-dist`, base URL
-`https://storage.googleapis.com/conde-cloud-dist`:
+Clients and installers read releases from `https://conde.cloud/dist`, the default base. The
+conde.cloud Pages site answers `/dist/<path>` with a 302 to the same path in the public blob
+container `dist` of the storage account `stconde` (`site/public/_redirects`), so a move of the files
+changes that one rule and never an installed client. Base URL of the container itself:
+`https://stconde.blob.core.windows.net/dist`.
 
 | File | Content |
 |------|---------|
@@ -37,7 +40,7 @@ them; `site.yml` deploys on a change).
 ## Server routes (for the server owner)
 
 A workspace server serves no release files itself. It answers three public, unauthenticated routes
-with a redirect into the bucket, outside `/v1`:
+with a redirect to the release address, outside `/v1`:
 
 | Request | Response |
 |---------|----------|
@@ -45,7 +48,8 @@ with a redirect into the bucket, outside `/v1`:
 | `GET` or `HEAD /install.ps1` | `302 Location: $CONDE_DIST_BASE_URL/install.ps1` |
 | `GET` or `HEAD /dist/<file>` | `302 Location: $CONDE_DIST_BASE_URL/<file>` |
 
-- `CONDE_DIST_BASE_URL` is the chart's `distBaseUrl` (the bucket, no trailing slash). When it is
+- `CONDE_DIST_BASE_URL` is the release address, `https://conde.cloud/dist` (no trailing slash; the
+  chart's `distBaseUrl`, the dakai server's `infra/terraform/main.tf`). When it is
   unset, the routes answer 404.
 - `<file>` must match `^[A-Za-z0-9][A-Za-z0-9._-]*$` (one path segment, no `..`, no slash, no query
   passed through); anything else is 404. The server does not check that the file exists.
@@ -60,17 +64,17 @@ targets on `macos-15`, the musl Linux target with `cargo zigbuild` on `ubuntu-24
 date, and on macOS the identity probe runs (a daemon on a temporary socket, `whoami` as the human,
 a refusal under a process named `claude`). The Windows build steps are the ones `ci.yml`'s
 `windows-install` job runs before it installs that binary with `install.ps1` from a local copy of
-the bucket layout, upgrades it, and runs `conde setup` and `conde doctor` with it; a test
+the release layout, upgrades it, and runs `conde setup` and `conde doctor` with it; a test
 (`crates/conde/tests/dist_files.rs`) keeps the two identical.
 
-The `publish` job runs in the `release` environment, checks every binary against its sha256, writes
-`SHA256SUMS`, logs in to Google Cloud through GitHub OIDC and uploads `v<version>/`, then `latest`,
-`install.sh` and `install.ps1`. The server image is built and promoted by the `image` and `promote`
-jobs (see `docs/DEPLOY.md`).
+The `publish` job runs in the `image` environment (the one whose GitHub OIDC identity Azure trusts;
+v* tags only), checks every binary against its sha256, writes `SHA256SUMS`, logs in to Azure and
+uploads `v<version>/` to `stconde/dist`, then `latest`, `install.sh` and `install.ps1`. The server
+image is built and recorded by the `image` and `promote` jobs (see `docs/DEPLOY.md`).
 
 `dist/release.sh` is the local, Linux-only path: it builds the musl binary into
 `dist/out/v<version>/` with `SHA256SUMS`, plus `latest` and both installers in `dist/out/`, laid
-out like the bucket, using `cargo-zigbuild` or `cross` when installed, else plain cargo when the
+out like the container, using `cargo-zigbuild` or `cross` when installed, else plain cargo when the
 musl standard library and a C compiler for it exist (rusqlite compiles SQLite from C).
 
 ## Windows notes

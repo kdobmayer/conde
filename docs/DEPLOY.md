@@ -11,7 +11,7 @@
   so the image must carry ca-certificates.
 - Env on the app: PORT (80 on the placeholder, 8080 once conde is rolled),
   RUST_LOG=info, DATABASE_URL, CONDE_ADMIN_KEY, CONDE_DIST_BASE_URL=
-  https://stconde.blob.core.windows.net/dist, ENTRA_TENANT_ID=
+  https://conde.cloud/dist, ENTRA_TENANT_ID=
   2e51b484-b008-4fc0-8f70-555c1317b555, ENTRA_CLIENT_ID=
   d87a5254-3121-4d3b-bd1e-b902b3bcbba0, ENTRA_CLIENT_SECRET, ENTRA_REDIRECT_URI=
   https://conde.nativeai.space/auth/callback. Issuer
@@ -45,15 +45,15 @@ once SIGTERM is handled: a stop from then on closes the connections within 50 s)
 
 A `v*` tag builds conde-darwin-arm64, conde-darwin-x86_64, conde-linux-x86_64, conde-linux-arm64 (musl) and
 conde-windows-x86_64.exe (MSVC, C runtime linked statically) and uploads them with their
-SHA256SUMS to gs://conde-cloud-dist/v<version>/ (public read, https://storage.googleapis.com/conde-cloud-dist);
-a published version is never overwritten. Then `latest`, install.sh and install.ps1 go to the bucket
-root, no-store. The publish job runs in the `release` environment and logs in with GitHub OIDC through
-the repository variables GCP_PROJECT, GCP_WIF_PROVIDER and GCP_DEPLOY_SA. The Windows build is the one
-ci.yml's windows-install job installs with install.ps1 and runs; a workspace server redirects
-/install.sh, /install.ps1 and /dist/<file> to CONDE_DIST_BASE_URL (the chart's `distBaseUrl`, that
-bucket), and https://conde.cloud serves both installers from dist/ (site.yml). The legacy
-publish-azure job uploads to the blob container `dist` at https://stconde.blob.core.windows.net/dist
-only when AZURE_DEPLOY_ENABLED is set.
+SHA256SUMS to the public blob container stconde/dist under v<version>/
+(https://stconde.blob.core.windows.net/dist); a published version is never overwritten. Then `latest`,
+install.sh and install.ps1 go to the container root, no-store. Clients read it through
+https://conde.cloud/dist, which redirects there (site/public/_redirects). The publish and image jobs run in
+the `image` environment and log in with GitHub OIDC as the Entra app conde-github-image (AcrPush on
+crnative, Storage Blob Data Contributor on stconde/dist; infra/terraform/image.tf). The Windows build is the
+one ci.yml's windows-install job installs with install.ps1 and runs; a workspace server redirects
+/install.sh, /install.ps1 and /dist/<file> to CONDE_DIST_BASE_URL (https://conde.cloud/dist), and
+https://conde.cloud serves both installers from dist/ (site.yml).
 
 ## Infra decisions taken by dakai-helper
 Two replicas (min = max = 2) since 2026-10-09; Postgres B1ms single zone,

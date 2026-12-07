@@ -107,7 +107,7 @@ fn the_release_builds_and_publishes_the_windows_binary_as_ci_tests_it() {
     for needle in [
         "needs: [build-id, web, macos, linux, windows]",
         "conde-linux-x86_64 conde-linux-arm64 conde-windows-x86_64.exe\"",
-        "dist/install.ps1 \"gs://$DIST_BUCKET/install.ps1\"",
+        "for f in out/latest dist/install.sh dist/install.ps1; do",
     ] {
         assert!(RELEASE.contains(needle), "release.yml lacks {needle:?}");
     }

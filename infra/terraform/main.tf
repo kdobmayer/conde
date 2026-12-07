@@ -291,8 +291,8 @@ locals {
     RUST_LOG         = "info"
     CONDE_BOARD_NAME = var.board_name
     CONDE_MIN_PROTO  = tostring(var.min_proto)
-    # The release bucket every workspace installs and updates from (/install.sh, `conde update`).
-    CONDE_DIST_BASE_URL = "https://storage.googleapis.com/conde-cloud-dist"
+    # Where /install.sh and /dist/<file> redirect: the stable release address, which redirects to stconde/dist.
+    CONDE_DIST_BASE_URL = "https://conde.cloud/dist"
     ENTRA_TENANT_ID     = data.azurerm_client_config.current.tenant_id
     ENTRA_CLIENT_ID     = azuread_application.sso.client_id
     # The server derives its public URL (join links, cookie origin, Slack links) from this redirect.

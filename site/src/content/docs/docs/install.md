@@ -43,7 +43,7 @@ The installer reads three environment variables.
 |---|---|---|
 | `CONDE_VERSION` | the current release | Install a specific release, with or without the `v`. |
 | `CONDE_INSTALL_DIR` | `~/.local/bin` | Where the binary goes. |
-| `CONDE_DIST_BASE_URL` | the release bucket | Where the binaries come from, for a mirror or a self-hosted release. |
+| `CONDE_DIST_BASE_URL` | `https://conde.cloud/dist` | Where the binaries come from, for a mirror or a self-hosted release. |
 
 ```sh
 CONDE_VERSION=0.1.0 bash -c "$(curl -fsSL https://conde.cloud/install.sh)"

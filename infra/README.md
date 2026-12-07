@@ -14,9 +14,9 @@ secrets are write-only into the vault, the Entra client secret is created by han
 | vault | kv-conde | database-url, db-password (Terraform's own, never by hand), admin-key, entra-client-secret |
 | identity | id-conde | AcrPull on crnative, Key Vault Secrets User |
 | images | crnative.azurecr.io/conde | pushed by the release workflow (docs/DEPLOY.md) |
-| dist | stconde / container dist | anonymous blob read; release binaries; https://stconde.blob.core.windows.net/dist |
-| release identity | Entra app conde-github-release | GitHub OIDC, subject `repo:DakaiGroup@65165889/conde@1411036719:environment:release`, Storage Blob Data Contributor on dist |
-| image identity | Entra app conde-github-image | GitHub OIDC, environment `image` of kdobmayer/conde, AcrPush on crnative |
+| dist | stconde / container dist | anonymous blob read; release files; https://stconde.blob.core.windows.net/dist, read through https://conde.cloud/dist |
+| release identity | Entra app conde-github-release | unused: GitHub OIDC of the former DakaiGroup/conde repository |
+| image identity | Entra app conde-github-image | GitHub OIDC, environment `image` of kdobmayer/conde, AcrPush on crnative, Storage Blob Data Contributor on dist |
 | SSO | Entra app `conde` (client d87a5254-…) | OIDC code+PKCE, redirect https://conde.nativeai.space/auth/callback and http://localhost/auth/cli; assignment required; users in entra.tf |
 | machines | Entra app `conde-machines` | the agent VMs' token audience (CONDE_MACHINES_AUDIENCE); no sign-in, assignment not required |
 
@@ -45,9 +45,9 @@ A `v*` tag pushes the image to crnative (docs/DEPLOY.md). Set `image = "crnative
 Keep the two values in `conde.auto.tfvars` afterwards so a plain apply does not roll back to the quickstart. Until
 the first conde image the app runs Microsoft's quickstart on port 80 (placeholder page on the URL).
 
-Binaries: the GitHub workflow uploads to the dist container (`az storage blob upload-batch --auth-mode login
---account-name stconde -d dist -s <dir>`, logged in with the repository variables AZURE_CLIENT_ID / AZURE_TENANT_ID /
-AZURE_SUBSCRIPTION_ID under `environment: release`).
+Binaries: the GitHub workflow uploads to the dist container (`az storage blob upload --auth-mode login
+--account-name stconde -c dist`), logged in with the variables AZURE_CLIENT_ID / AZURE_TENANT_ID /
+AZURE_SUBSCRIPTION_ID of the GitHub environment `image`.
 
 ## Secrets
 

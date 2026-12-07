@@ -11,7 +11,7 @@ if [ -z "${BASH_VERSION:-}" ]; then
 fi
 set -euo pipefail
 
-base=${CONDE_DIST_BASE_URL:-https://storage.googleapis.com/conde-cloud-dist}
+base=${CONDE_DIST_BASE_URL:-https://conde.cloud/dist}
 dir=${CONDE_INSTALL_DIR:-$HOME/.local/bin}
 
 say() { printf '%s\n' "$*"; }

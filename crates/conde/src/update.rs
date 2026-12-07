@@ -24,8 +24,9 @@ use sha2::{Digest, Sha256};
 
 use crate::setup::{self, Env, Host};
 
-/// The dist bucket; the same default as install.sh. CONDE_DIST_BASE_URL overrides it.
-pub const DEFAULT_BASE: &str = "https://storage.googleapis.com/conde-cloud-dist";
+/// The release address, which redirects to wherever the files are hosted; the same default as
+/// install.sh. CONDE_DIST_BASE_URL overrides it.
+pub const DEFAULT_BASE: &str = "https://conde.cloud/dist";
 /// Next to the binary: held while one `conde update` replaces it.
 pub const LOCK_NAME: &str = ".conde-update.lock";
 

@@ -1,6 +1,6 @@
-# Release binaries (macOS/Linux builds from the GitHub release workflow of DakaiGroup/conde): a blob container with
-# anonymous read, written by the workflow through a GitHub OIDC identity. The server redirects /install.sh and
-# /dist/<file> to it (CONDE_DIST_BASE_URL).
+# The release files (latest, v<version>/ with the binaries and SHA256SUMS, install.sh, install.ps1): a blob container
+# with anonymous read, written by the release workflow of kdobmayer/conde through the image identity (image.tf).
+# Clients read it through https://conde.cloud/dist, which redirects here (site/public/_redirects).
 resource "azurerm_storage_account" "dist" {
   name                            = "stconde"
   location                        = azurerm_resource_group.this.location
@@ -20,7 +20,7 @@ resource "azurerm_storage_container" "dist" {
   container_access_type = "blob" # anonymous GET on blobs, no listing
 }
 
-# GitHub Actions of DakaiGroup/conde (repo id 1411036719, org id 65165889: immutable subject format). Entra
+# Unused since the repository moved to kdobmayer/conde: GitHub Actions of DakaiGroup/conde (repo id 1411036719, org id 65165889: immutable subject format). Entra
 # federated credentials take no wildcard, so the workflow runs its upload step in the GitHub environment "release"
 # (one subject for tags and manual runs alike).
 resource "azuread_application" "release" {

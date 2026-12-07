@@ -1,0 +1,3 @@
+# The release files (conde update, install.sh, install.ps1 read https://conde.cloud/dist): hosted in the stconde/dist
+# blob container; moving them means changing this line, never the clients.
+/dist/* https://stconde.blob.core.windows.net/dist/:splat 302

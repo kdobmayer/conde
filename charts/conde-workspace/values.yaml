@@ -36,7 +36,7 @@ invite:
     namespace: keycloak
 
 logLevel: info
-distBaseUrl: https://storage.googleapis.com/conde-cloud-dist
+distBaseUrl: https://conde.cloud/dist
 # Extra container env entries, appended after the chart's own.
 extraEnv: []
 

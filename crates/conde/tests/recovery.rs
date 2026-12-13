@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use conde::dispatch::Principal;
+use conde::notify::{NotifyOutcome, ReceiptStatus};
 use serde_json::{Value, json};
 
 fn setup() -> Board {
@@ -318,6 +319,95 @@ fn leaving_a_channel_settles_its_mentions() {
         assert!(sent[0].1.contains(&after), "{}", sent[0].1);
         new.pass().unwrap();
         assert_eq!(new.notifier().sent.len(), 1, "once");
+    }
+}
+
+/// The session's receipt for a mention comes after its recipient left the channel: the
+/// notification stays settled and nothing is sent again, now or by the next bridge instance.
+#[test]
+fn a_late_receipt_after_a_leave_reopens_nothing() {
+    for b in [setup(), sqlite_setup()] {
+        b.ok(ALICE, "channel.create", json!({"channel": "#dev"}));
+        for late in [ReceiptStatus::Held, ReceiptStatus::Expired] {
+            b.ok(CAROL, "channel.join", json!({"channel": "#dev"}));
+            let mid = b.send(ALICE, "#dev", "@carol look");
+            let mut br = b.bridge(FakeNotifier::default());
+            br.pass().unwrap();
+            let attempt = br.notifier().last_attempt();
+            b.ok(CAROL, "channel.leave", json!({"channel": "#dev"}));
+            br.notifier().receipt(&attempt, late.clone());
+            br.pass().unwrap();
+            assert_eq!(b.status_of(&mid, "carol"), "read", "{late:?}");
+            b.d.advance_clock(2 * conde::dispatch::NOTIFY_RETRY_MS);
+            br.pass().unwrap();
+            assert_eq!(br.notifier().sent.len(), 1, "{late:?}");
+            drop(br);
+            let mut new = b.bridge(FakeNotifier::default());
+            new.pass().unwrap();
+            assert!(new.notifier().sent.is_empty(), "{late:?}");
+        }
+    }
+}
+
+/// Carol is no member of #dev and cannot mark its posts read: a mention her session accepted is
+/// not sent again by later bridge instances. A member's is, and so is one her session only held.
+#[test]
+fn an_accepted_mention_of_a_non_member_is_not_resent_after_restarts() {
+    for b in [setup(), sqlite_setup()] {
+        b.ok(ALICE, "channel.create", json!({"channel": "#dev"}));
+        b.ok(BOB, "channel.join", json!({"channel": "#dev"}));
+        let mid = b.send(ALICE, "#dev", "@bob and @carol look");
+        let mut br = b.bridge(FakeNotifier::default());
+        br.pass().unwrap();
+        assert_eq!(br.notifier().sent_to("claude:s-carol").len(), 1);
+        for _ in 0..2 {
+            drop(br);
+            br = b.bridge(FakeNotifier::default());
+            br.pass().unwrap();
+            assert_eq!(br.notifier().sent_to("claude:s-carol").len(), 0);
+            assert_eq!(br.notifier().sent_to("codex:t-bob").len(), 1, "a member");
+        }
+        assert_eq!(b.status_of(&mid, "carol"), "delivered");
+        drop(br);
+
+        let held = b.send(ALICE, "#dev", "@carol again");
+        let mut br = b.bridge(FakeNotifier {
+            // the first is the member's, abandoned by the restart
+            outcomes: [NotifyOutcome::Held, NotifyOutcome::Held].into(),
+            ..Default::default()
+        });
+        br.pass().unwrap();
+        assert_eq!(b.status_of(&held, "carol"), "held");
+        drop(br);
+        let mut new = b.bridge(FakeNotifier::default());
+        new.pass().unwrap();
+        assert_eq!(new.notifier().sent_to("claude:s-carol").len(), 1);
+    }
+}
+
+/// The non-member's name moves to a new session, which has not seen the mention: it goes there
+/// once, also when the bridge restarted in the meantime.
+#[test]
+fn an_accepted_mention_of_a_non_member_follows_the_name_once() {
+    for b in [setup(), sqlite_setup()] {
+        b.ok(ALICE, "channel.create", json!({"channel": "#dev"}));
+        for (restarted, target) in [(false, "claude:s-carol-2"), (true, "claude:s-carol-3")] {
+            b.send(ALICE, "#dev", "@carol look");
+            let mut br = b.bridge(FakeNotifier::default());
+            br.pass().unwrap();
+            assert_eq!(br.notifier().sent.len(), 1);
+            b.register(target, "carol");
+            if restarted {
+                drop(br);
+                br = b.bridge(FakeNotifier::default());
+            }
+            br.pass().unwrap();
+            assert_eq!(br.notifier().sent_to(target).len(), 1, "{target}");
+            drop(br);
+            let mut new = b.bridge(FakeNotifier::default());
+            new.pass().unwrap();
+            assert!(new.notifier().sent.is_empty(), "{target}");
+        }
     }
 }
 

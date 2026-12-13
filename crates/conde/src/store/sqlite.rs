@@ -1922,7 +1922,7 @@ impl Tx for SqliteTx<'_> {
     ) -> StoreResult<()> {
         self.exec(
             "UPDATE notifications SET status = ?2, next_attempt_at = COALESCE(?3, next_attempt_at)
-             WHERE notification_id = ?1",
+             WHERE notification_id = ?1 AND status <> 'read'",
             params![id, status, next_attempt_at],
         )?;
         if status == "pending" {

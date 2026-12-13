@@ -23,7 +23,7 @@ use super::channels;
 use super::messages::{MsgRow, msg_by_id};
 use crate::address::Kind;
 use crate::dispatch::{Ctx, OpResult, bad_request, forbidden, opt_i64, opt_str, str_param};
-use crate::store::{EndpointRow, topics};
+use crate::store::{EndpointRow, StaleAttempt, topics};
 use crate::util::new_ulid;
 
 /// The backoff stops growing after this many doublings (30 s becomes 8 min).
@@ -347,14 +347,45 @@ pub fn endpoints(ctx: &Ctx, body: &Value) -> OpResult<Value> {
 /// and re-attempted at once. A provisional acceptance counts only while it is
 /// the notification's standing state; confirmed deliveries are never touched.
 /// A notification the recipient has read meanwhile is settled as read instead:
-/// its attempt stays as it is and nothing is re-attempted.
+/// its attempt stays as it is and nothing is re-attempted. The same holds for a channel message
+/// that a non-member's present session accepted ([`settled_at_non_member`]).
 fn abandon_stale(ctx: &Ctx, me: &str) -> OpResult<()> {
     for a in ctx.db.stale_attempts(me, &ctx.p.host)? {
-        if !settled_as_read(ctx, &a.notification_id, &a.message_id, &a.recipient_id)? {
+        if !settled_as_read(ctx, &a.notification_id, &a.message_id, &a.recipient_id)?
+            && !settled_at_non_member(ctx, &a)?
+        {
             apply(ctx, &a.attempt_id, "abandoned", Some(&a.reason), None)?;
         }
     }
     Ok(())
+}
+
+/// Whether a channel message was accepted by the session its recipient, not a member, still has;
+/// if so the notification is settled as delivered: a non-member cannot mark it read, so it would
+/// be sent again at every restart of the bridge.
+fn settled_at_non_member(ctx: &Ctx, a: &StaleAttempt) -> OpResult<bool> {
+    let accepted = ctx
+        .db
+        .attempt(&a.attempt_id)?
+        .is_some_and(|(_, status)| status == "accepted");
+    // not `a.reason`: it names the gone bridge also when the name was rebound as well
+    let rebound = ctx
+        .db
+        .attempt_route(&a.attempt_id)?
+        .is_none_or(|(target, current)| target != current);
+    if !accepted || rebound {
+        return Ok(false);
+    }
+    let Some(m) = msg_by_id(ctx.db, &a.message_id)? else {
+        return Ok(false);
+    };
+    if m.channel_id.is_none() || member_seq(ctx, &m, &a.recipient_id)?.is_some() {
+        return Ok(false);
+    }
+    ctx.db
+        .set_notification_status(&a.notification_id, "delivered")?;
+    ctx.db.announce(topics::DELIVERY);
+    Ok(true)
 }
 
 /// Abandon an attempt for re-attempt, unless the recipient has read its message meanwhile: then

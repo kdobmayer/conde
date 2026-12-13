@@ -1178,7 +1178,7 @@ pub trait Tx {
     /// Deletes the failed bridge attempts among the next `limit` attempts after `after`, by
     /// insertion order; the position to go on from, None at the end.
     fn prune_failed(&self, after: i64, limit: i64) -> StoreResult<Option<i64>>;
-    /// Sets the status and, when given, the next attempt time.
+    /// Sets the status and, when given, the next attempt time; a notification settled as read stays so.
     fn settle_notification(
         &self,
         id: &str,

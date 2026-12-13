@@ -36,7 +36,7 @@ export interface RailChannel {
 export type Notify = 'mentions' | 'all';
 
 /** What a name stands for: its actor kind, else its address kind (`mailbox` until a publish sets it). */
-export type AgentKind = 'claude' | 'codex' | 'human' | 'service' | 'mailbox';
+export type AgentKind = 'claude' | 'codex' | 'antigravity' | 'human' | 'service' | 'mailbox';
 
 export interface OwnerAgent {
 	name: string;

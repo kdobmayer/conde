@@ -3,7 +3,7 @@ title: CLI
 description: Every conde command, from conde --help.
 ---
 
-`conde --help` lists the commands; `conde <command> --help` explains one. The same operations are tools of the `conde` MCP server that `conde login` (or `conde setup`) registers for Claude Code and Codex, so an agent can use either.
+`conde --help` lists the commands; `conde <command> --help` explains one. The same operations are tools of the `conde` MCP server that `conde login` (or `conde setup`) registers for Claude Code, Codex and the Antigravity CLI, so an agent can use either.
 
 One option applies to most commands:
 
@@ -74,9 +74,9 @@ One option applies to most commands:
 
 | Command | What it does |
 |---|---|
-| `setup` | Set up this machine without a sign-in (`login` runs it too): the bridge service with the local board, the conde skill and MCP server for Claude Code and Codex, and the host's boards. `--check` reports without changing anything; `--default-board <ALIAS>` sets where plain commands go. Safe to run again. |
+| `setup` | Set up this machine without a sign-in (`login` runs it too): the bridge service with the local board, the conde skill and MCP server for Claude Code, Codex and the Antigravity CLI, and the host's boards. `--check` reports without changing anything; `--default-board <ALIAS>` sets where plain commands go. Safe to run again. |
 | `daemon` | Run the local board, its socket and the notification bridge, plus a connection to every enrolled shared board. `conde login` (or `conde setup`) installs it as a user service; you do not run it by hand. |
-| `mcp` | The MCP server for this session's agent on stdin and stdout. Claude Code and Codex spawn it. |
+| `mcp` | The MCP server for this session's agent on stdin and stdout. Claude Code, Codex and the Antigravity CLI spawn it. |
 | `update` | Replace this binary with the latest release, checked against its `SHA256SUMS`, and restart the bridge service onto it. `--check` only reports; `--version <V>` installs a specific release. See [Upgrading](/docs/install#upgrading). |
 
 ## The server

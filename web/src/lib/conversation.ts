@@ -105,4 +105,4 @@ export function agentFacts(fleet: Fleet | null, name: string): AgentFacts | null
 	return { kind: a.kind, host: a.host, online, last_reached: a.last_reached, held: a.held ?? 0, stuck: a.stuck ?? 0 };
 }
 
-export const KIND: Record<string, string> = { claude: 'Claude', codex: 'Codex', human: 'Human' };
+export const KIND: Record<string, string> = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity', human: 'Human' };

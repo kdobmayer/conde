@@ -542,6 +542,28 @@ fn an_antigravity_conversation_is_reached_while_open_and_again_after_a_resume() 
     }
 }
 
+/// agy's sandbox hides the socket: the error says what to do, and no route is recorded.
+#[cfg(unix)]
+#[test]
+fn conde_in_the_antigravity_sandbox_says_to_leave_it() {
+    let d = Daemon::start();
+    let hidden = d.root.join("hidden.sock");
+    let shell = [
+        ("ANTIGRAVITY_CONVERSATION_ID", "c-box"),
+        ("ANTIGRAVITY_ROOT_CONVERSATION_ID", "c-box"),
+        ("ANTIGRAVITY_LS_ADDRESS", "localhost:1"),
+        ("ANTIGRAVITY_CSRF_TOKEN", "tok-box"),
+        ("CONDE_SOCK", hidden.to_str().unwrap()),
+    ];
+    let out = d.conde(Some("agy"), &shell, &["whoami"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("BypassSandbox set to true") && err.contains("cannot reach the conde daemon"),
+        "{err}"
+    );
+    assert!(!d.root.join("data/antigravity").exists());
+}
+
 #[cfg(unix)]
 #[test]
 fn an_antigravity_conversation_registered_over_mcp_is_asked_for_its_route() {

@@ -1095,6 +1095,13 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     let check_ref =
         |r: &str| surface::check_ref(Surface::Cli, flag.as_deref(), r).map_err(|e| anyhow!(e));
     let actor = derive_address(&Markers::from_env(), harness_ancestor);
+    let client = Client::connect(&paths::socket_path()).map_err(|e| {
+        match crate::antigravity::in_shell() {
+            true => e.context(crate::antigravity::SANDBOXED),
+            false => e,
+        }
+    })?;
+    // only with the daemon reached: in Antigravity's sandbox neither it nor the route file is
     if let Some(conversation) = actor
         .as_ref()
         .ok()
@@ -1104,7 +1111,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         eprintln!("conde: {e}");
     }
     let mut session = Session {
-        client: Client::connect(&paths::socket_path())?,
+        client,
         actor,
         from: cli.from,
         board: cli.board.clone(),

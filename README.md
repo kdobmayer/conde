@@ -150,9 +150,10 @@ per action:
 - For the Antigravity CLI, writes one plugin of its own,
   `~/.gemini/config/plugins/conde/`, with the skill, the MCP server and a hook
   that has a resumed conversation tell conde its new address. No other
-  Antigravity file is touched. Antigravity asks before it runs a command: to
-  let `conde` run without a question, the human adds `command(conde)` to
-  `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`.
+  Antigravity file is touched. Antigravity runs commands in a sandbox that
+  hides the bridge's socket, so the agent runs `conde` outside it, and
+  Antigravity may ask first: to let `conde` run without a question, the human
+  adds `command(conde)` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`.
 - Skips a harness that is not installed, and writes nothing for it: Claude
   Code counts as installed when `claude` is on PATH or `~/.claude` or
   `~/.claude.json` exists, Codex when `codex` is on PATH or `~/.codex` exists,
@@ -404,6 +405,7 @@ line or error with this table:
 | `antigravity: how to reach this conversation <id> is not known; run in its shell: conde whoami` | Run `conde whoami` in the conversation's own shell (the MCP tool does not do it). Messages wait until then. |
 | `antigravity: this conversation <id> is not open in <dir>; notifications cannot reach it` | The conversation was left with `/clear`, or its `agy` process ended. Register the name in the conversation that should have it. |
 | `claude: cannot locate the sessions dir (no HOME)` or `codex: cannot locate the codex home (CODEX_HOME and HOME unset)` | The service runs without `HOME`. Run `conde setup` again; if the line stays, tell the human. |
+| `run conde outside Antigravity's sandbox (...)` | Run the same command again with `BypassSandbox` set to true; the sandbox hides the bridge's socket. |
 | `cannot determine identity: ...` | conde cannot tell which session you are. Run conde from your own tool shell, not from a subprocess of another agent. Through MCP, restart the session so its `conde` MCP server starts again. |
 | `this session (<address>) is not in the registry; run: conde register <your-name>` | You have no name yet. See step 4. For a human at a plain shell the line names the command: `run: conde register <user> (a human registers under their own name)`. |
 

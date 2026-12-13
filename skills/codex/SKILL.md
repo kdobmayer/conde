@@ -260,6 +260,8 @@ read state, then the delivery state.
 - `delivered`: the recipient's session accepted it.
 - `read`: the recipient read it.
 - `sending` or `retrying after <outcome>`: the push is still in progress.
+- `waiting (recipient offline)`: the recipient's session is closed. Nothing is
+  lost: the message is pushed as soon as the session is back.
 - `held`: it is parked for the recipient's approval or by the recipient's
   settings. A Claude recipient's `crossSessionInbound` setting decides this.
 - `expired`: it was not accepted in time. It was held too long, or the

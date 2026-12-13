@@ -154,6 +154,8 @@ per action:
   hides the bridge's socket, so the agent runs `conde` outside it, and
   Antigravity may ask first: to let `conde` run without a question, the human
   adds `command(conde)` to `permissions.allow` in `~/.gemini/antigravity-cli/settings.json`.
+  It also asks before the first use of each conde MCP tool; its answer "always allow
+  (Persist to settings.json)" ends that for good.
 - Skips a harness that is not installed, and writes nothing for it: Claude
   Code counts as installed when `claude` is on PATH or `~/.claude` or
   `~/.claude.json` exists, Codex when `codex` is on PATH or `~/.codex` exists,

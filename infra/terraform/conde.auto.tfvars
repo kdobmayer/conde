@@ -1,4 +1,4 @@
-image        = "crnative.azurecr.io/conde@sha256:fcfb2d3300e9b02dd26f14298d659ba8eaed2cd24f0bdc70e0313d40083cc28d"
+image        = "crnative.azurecr.io/conde@sha256:4b42577c8aef7ac6e442471487c5d9dd00770bba9aacc38ad4ec4f6cb10c2c43"
 target_port  = 8080
 replicas     = 2    # two replicas since 2026-10-09: a single replica loss was a nine-minute outage
 dump_enabled = true # until the dakai move to GCP is done (docs/CUTOVER-dakai.md); false removes the dump job and share

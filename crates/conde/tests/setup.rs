@@ -1817,6 +1817,8 @@ fn setup_and_check_agree_on_whether_codex_is_installed() {
     }
 }
 
+// a Linux or macOS machine: a Windows host cannot spell its paths
+#[cfg(unix)]
 #[test]
 fn antigravity_gets_one_plugin_of_its_own() {
     let opts = Options::select(false, false, true, false, false);

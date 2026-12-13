@@ -6,6 +6,7 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("CONDE_B
 
 pub mod address;
 pub mod admin;
+pub mod antigravity;
 pub mod boards;
 pub mod bridge;
 pub mod cli;

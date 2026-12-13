@@ -89,6 +89,16 @@ fn publish_round_trip_with_optional_flags() {
         },
         json!({"name": "worker", "kind": "claude"}),
     );
+    // not in `kind`: a board up to 0.5.30 refuses a value it does not know there
+    round_trip(
+        &PublishBody {
+            name: "worker".into(),
+            human: false,
+            take: false,
+            kind: Some(PublishedKind::Antigravity),
+        },
+        json!({"name": "worker", "newer_kind": "antigravity"}),
+    );
     round_trip(
         &Published {
             name: "worker".into(),

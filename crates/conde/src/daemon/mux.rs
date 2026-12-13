@@ -969,7 +969,7 @@ impl Delivery {
                         (NotifyOutcome::Accepted, Kind::Claude) => {
                             (OutcomeStatus::Accepted, None, false)
                         }
-                        // Codex: an accepted injection is the confirmed reach.
+                        // Codex and Antigravity: an accepted injection is the confirmed reach.
                         (NotifyOutcome::Accepted, _) => (OutcomeStatus::Delivered, None, true),
                         // Codex queued it for the thread's next turn; the board settles it on
                         // the read, so nothing more is reported from here.

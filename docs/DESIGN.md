@@ -43,7 +43,7 @@ dispatcher over HTTPS (`/v1/rpc`).
   owner's name. Within an owner, registration is self-only (the caller's own
   derived harness address), re-registering moves the name to the caller, pins
   protect roles.
-- Address: kind (claude|codex|human) + target (session uuid | thread id |
+- Address: kind (claude|codex|antigravity|human) + target (session uuid | thread id |
   user) + host_id, stamped by the bridge/server from the authenticated
   connection; a host claimed inside a request is never trusted.
 - Authorization (one collaboration space per server in v1): act only as an

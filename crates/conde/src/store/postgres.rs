@@ -155,6 +155,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         "attempts_reached",
         include_str!("migrations/0023_attempts_reached.sql"),
     ),
+    (
+        24,
+        "antigravity",
+        include_str!("migrations/0024_antigravity.sql"),
+    ),
 ];
 
 /// Session lock held while migrating.
@@ -2229,7 +2234,7 @@ impl Tx for PgTx {
                 "SELECT n.notification_id, n.message_id, n.recipient_agent_id, n.kind
                  FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
                  WHERE n.status = 'pending' AND n.next_attempt_at <= $1 AND a.host_id = $2
-                   AND (a.address_kind NOT IN ('claude', 'mailbox')
+                   AND (a.address_kind NOT IN ('claude', 'antigravity', 'mailbox')
                         OR EXISTS (SELECT 1 FROM endpoints e
                                    WHERE e.host_id = a.host_id AND e.kind = a.address_kind
                                      AND e.target = a.address_target))
@@ -2620,7 +2625,7 @@ impl Tx for PgTx {
             .query(
                 "SELECT t.attempt_id FROM attempts t JOIN notifications n ON n.notification_id = t.notification_id
                  JOIN agents a ON a.agent_id = n.recipient_agent_id
-                 WHERE t.bridge_instance = $1 AND t.status = 'held' AND a.address_kind IN ('claude', 'mailbox')
+                 WHERE t.bridge_instance = $1 AND t.status = 'held' AND a.address_kind IN ('claude', 'antigravity', 'mailbox')
                    AND a.host_id = $2 AND n.status IN ('pending', 'dispatching', 'notified', 'held')
                    AND NOT EXISTS (SELECT 1 FROM endpoints e
                                    WHERE e.host_id = a.host_id AND e.kind = a.address_kind
@@ -3250,9 +3255,9 @@ impl Tx for PgTx {
                             FILTER (WHERE n.status IN ('pending', 'dispatching') AND m.created_at < $2
                                 AND a.address_kind <> 'human'),
                         MAX(t.settled_at)
-                            FILTER (WHERE t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind = 'codex')),
+                            FILTER (WHERE t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind IN ('codex', 'antigravity'))),
                         COUNT(t.attempt_id)
-                            FILTER (WHERE t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind = 'codex')) > 0
+                            FILTER (WHERE t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind IN ('codex', 'antigravity'))) > 0
                  FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
                  JOIN messages m ON m.message_id = n.message_id
                  LEFT JOIN attempts t ON t.notification_id = n.notification_id AND t.bridge_instance <> 'slack'

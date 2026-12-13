@@ -7,8 +7,9 @@
 //! refused, expired, dropped, failed and abandoned close the attempt for good.
 //! expired / dropped / failed retry with a fresh attempt after the backoff, which
 //! doubles with every failure at the same binding; denied / refused end the
-//! notification. A Claude session or mailbox that is not among the host's live
-//! endpoints gets no attempt: its notifications wait until it is back.
+//! notification. A Claude session, Antigravity conversation or mailbox that is not
+//! among the host's live endpoints gets no attempt: its notifications wait until it
+//! is back.
 //!
 //! Ownership: an attempt is settled only by the bridge (host + instance) that
 //! claimed it. Fencing: in cloud mode a newer instance of a host's bridge
@@ -287,9 +288,9 @@ pub fn fence(ctx: &Ctx, body: &Value) -> OpResult<Value> {
 
 /// `bridge.endpoints`: the bridge's full set of live endpoints: harness endpoints from a v1
 /// host or the local daemon, mailbox endpoints from a host migrated to v2. Holds on a Claude
-/// session or a mailbox that is no longer live are abandoned and wait for its return (Codex
-/// threads are not enumerable, so their holds are left alone); what waits for an endpoint that
-/// is new in the set is due at once.
+/// session, an Antigravity conversation or a mailbox that is no longer live are abandoned and
+/// wait for its return (Codex threads are not enumerable, so their holds are left alone); what
+/// waits for an endpoint that is new in the set is due at once.
 pub fn endpoints(ctx: &Ctx, body: &Value) -> OpResult<Value> {
     let me = instance(ctx)?;
     ensure_not_fenced(ctx, me)?;
@@ -302,7 +303,7 @@ pub fn endpoints(ctx: &Ctx, body: &Value) -> OpResult<Value> {
         let (kind, target) = (str_param(e, "kind")?, str_param(e, "target")?);
         match Kind::parse(kind) {
             Some(Kind::Mailbox) if ctx.mailbox_only => {}
-            Some(Kind::Claude | Kind::Codex) if ctx.mailbox_only => {
+            Some(Kind::Claude | Kind::Codex | Kind::Antigravity) if ctx.mailbox_only => {
                 return Err(forbidden(format!(
                     "host '{}' migrated to v2 and reports mailbox endpoints only, never sessions",
                     ctx.p.host

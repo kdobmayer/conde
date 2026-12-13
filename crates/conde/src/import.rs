@@ -1715,7 +1715,7 @@ fn describe(plan: &Plan, target: &Existing, opts: &Options, r: &mut Report) {
                     }
                 }
                 Kind::Codex => r.codex_bindings += 1,
-                Kind::Human | Kind::Mailbox => {}
+                Kind::Antigravity | Kind::Human | Kind::Mailbox => {}
             }
         }
         if let Some((have, have_pin)) = target.agents.get(&plan.names[kond]) {

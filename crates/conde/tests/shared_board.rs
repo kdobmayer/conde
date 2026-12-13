@@ -94,6 +94,7 @@ on_both!(
     a_mailbox_row_is_reached_only_when_delivered,
     board_info_names_the_board_account_and_host,
     publishing_joins_the_welcomes_lobby,
+    a_newer_kind_is_kept,
     a_refused_publish_leaves_the_kind_as_it_was,
     a_notice_reaches_the_reachable_public_agent,
     a_notice_pages_the_human_when_the_agent_is_not_reachable,
@@ -2178,6 +2179,21 @@ async fn publishing_joins_the_welcomes_lobby(d: Arc<Dispatcher>) {
         member.is_some(),
         "kd/scribe joined #team on its first publish"
     );
+}
+
+/// The kind a board up to 0.5.30 does not know travels in a field of its own; this one keeps it.
+async fn a_newer_kind_is_kept(d: Arc<Dispatcher>) {
+    let fx = fixture(&d, config()).await;
+    let (_home, ids) = migrated(&fx, &["desk"], 4).await;
+    let body = json!({"name": "desk", "newer_kind": "antigravity"});
+    fx.s.ok(&fx.kd, None, "mailbox.publish", body).await;
+    let kind = blocking(move || {
+        d.with_conn(|tx| tx.agent_by_id(&ids[0]))
+            .unwrap()
+            .unwrap()
+            .actor_kind
+    });
+    assert_eq!(kind.await.as_deref(), Some("antigravity"));
 }
 
 /// A publish refused for a name bound on another host (no take) writes nothing: the kind it

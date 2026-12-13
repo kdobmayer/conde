@@ -300,7 +300,7 @@ fn files(root: &Path) -> Vec<String> {
 fn linux_full_setup_then_idempotent_rerun() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(false, false, false, false);
+    let opts = Options::select(false, false, false, false, false);
     let mut host = Fake::new(&env, &["systemctl", "claude", "codex"]);
     let exe = env.exe.display().to_string();
 
@@ -439,7 +439,7 @@ fn linux_full_setup_then_idempotent_rerun() {
 fn macos_launch_agent_runs_the_single_daemon() {
     let root = temp_root();
     let env = env(&root, Os::MacOs);
-    let opts = Options::select(false, false, true, false);
+    let opts = Options::select(false, false, false, true, false);
     let mut host = Fake::new(&env, &[]);
     let plist_path = env.launchd_plist();
     assert!(plist_path.ends_with("home/Library/LaunchAgents/space.nativeai.conde.plist"));
@@ -537,7 +537,7 @@ fn utf16(raw: &[u8]) -> String {
 fn windows_scheduled_task_runs_the_single_daemon_and_configs_land_at_windows_paths() {
     let root = temp_root();
     let env = windows_env(&root);
-    let opts = Options::select(true, true, true, false);
+    let opts = Options::select(true, true, false, true, false);
     let mut host = Fake::new(&env, &["claude", "codex"]);
     let task = env.windows_task();
     // under %USERPROFILE%\.conde, out of AppData, which a packaged app's shells see redirected
@@ -625,11 +625,19 @@ fn windows_scheduled_task_runs_the_single_daemon_and_configs_land_at_windows_pat
     host.alive = true;
     host.daemon
         .insert("board.list", Ok(json!({"boards": [{"board": "local"}]})));
-    let (ok, out) = run(&env, &Options::select(false, false, true, false), &mut host);
+    let (ok, out) = run(
+        &env,
+        &Options::select(false, false, false, true, false),
+        &mut host,
+    );
     assert!(ok, "{out}");
     assert_eq!(host.take_calls(), ["schtasks /Query /TN conde"]);
     assert!(out.contains("service: conde already running"), "{out}");
-    let (ok, check) = verify(&env, &Options::select(false, false, true, false), &mut host);
+    let (ok, check) = verify(
+        &env,
+        &Options::select(false, false, false, true, false),
+        &mut host,
+    );
     assert!(ok, "{check}");
     assert!(
         check.contains("service: %USERPROFILE%\\.conde") && check.contains("up to date"),
@@ -643,7 +651,7 @@ fn windows_scheduled_task_runs_the_single_daemon_and_configs_land_at_windows_pat
     };
     let (ok, out) = run(
         &moved,
-        &Options::select(false, false, true, false),
+        &Options::select(false, false, false, true, false),
         &mut host,
     );
     assert!(ok, "{out}");
@@ -668,7 +676,7 @@ fn windows_scheduled_task_runs_the_single_daemon_and_configs_land_at_windows_pat
     host.fail = Some("schtasks /End");
     let (ok, out) = run(
         &moved_back,
-        &Options::select(false, false, true, false),
+        &Options::select(false, false, false, true, false),
         &mut host,
     );
     assert!(!ok, "{out}");
@@ -689,7 +697,7 @@ fn windows_scheduled_task_runs_the_single_daemon_and_configs_land_at_windows_pat
     };
     let (_, out) = run(
         &relocated,
-        &Options::select(false, false, true, false),
+        &Options::select(false, false, false, true, false),
         &mut host,
     );
     assert!(
@@ -758,7 +766,11 @@ fn windows_binary_moves_out_of_appdata_and_the_task_and_mcp_entries_follow() {
         .insert("board.list", Ok(json!({"boards": [{"board": "local"}]})));
 
     // setup --check names the old place
-    let (ok, check) = verify(&old, &Options::select(false, false, true, false), &mut host);
+    let (ok, check) = verify(
+        &old,
+        &Options::select(false, false, false, true, false),
+        &mut host,
+    );
     assert!(!ok, "{check}");
     assert!(
         check.contains(r"ISSUE   binary: %USERPROFILE%\AppData/Local/conde/bin/conde.exe is where conde was up to 0.5.17; it belongs in %USERPROFILE%\.conde/bin/conde.exe; run: conde setup"),
@@ -980,7 +992,11 @@ fn a_launch_refused_while_the_bridge_runs_is_not_an_exit() {
         let env = windows_env(&root);
         let mut host = Fake::new(&env, &[]);
         host.running_result = refused;
-        let (ok, out) = run(&env, &Options::select(false, false, true, false), &mut host);
+        let (ok, out) = run(
+            &env,
+            &Options::select(false, false, false, true, false),
+            &mut host,
+        );
         assert!(ok, "{out}");
         assert!(out.contains("service: started conde"), "{out}");
         assert!(!out.contains("exited"), "{out}");
@@ -996,7 +1012,7 @@ fn receiver_policy_unset_becomes_accept_explicit_values_stay() {
     let env = env(&root, Os::Linux);
     let settings = env.claude_settings();
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
-    let mut opts = Options::select(true, false, false, false);
+    let mut opts = Options::select(true, false, false, false, false);
     let mut host = Fake::new(&env, &["claude"]);
 
     // unset (other keys present): set to accept, nothing asked, key order kept
@@ -1062,7 +1078,7 @@ fn without_claude_cli_and_with_relocated_config_dirs() {
     std::fs::create_dir_all(root.join("codex-home")).unwrap();
     let codex_cfg = "# keep me\nmodel = \"gpt\"\n[mcp_servers.docs]\nurl = \"https://d\"";
     std::fs::write(root.join("codex-home/config.toml"), codex_cfg).unwrap();
-    let opts = Options::select(false, false, false, true);
+    let opts = Options::select(false, false, false, false, true);
     let mut host = Fake::new(&env, &[]);
 
     let (ok, out) = run(&env, &opts, &mut host);
@@ -1114,7 +1130,7 @@ fn without_claude_cli_and_with_relocated_config_dirs() {
 fn a_failing_part_is_reported_and_the_rest_still_runs() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(false, false, false, false);
+    let opts = Options::select(false, false, false, false, false);
     let mut host = Fake::new(&env, &["systemctl", "claude"]);
     host.fail = Some("systemctl --user enable");
     std::fs::create_dir_all(env.codex_config().parent().unwrap()).unwrap();
@@ -1149,7 +1165,11 @@ fn existing_codex_entry_is_updated_in_place() {
     let mine = "# my servers\n[mcp_servers.conde]\ncommand = \"/elsewhere/conde\"\nargs = [\"mcp\"]\nstartup_timeout_sec = 20\n";
     std::fs::write(env.codex_config(), mine).unwrap();
     let mut host = Fake::new(&env, &[]);
-    let (ok, out) = run(&env, &Options::select(false, true, false, false), &mut host);
+    let (ok, out) = run(
+        &env,
+        &Options::select(false, true, false, false, false),
+        &mut host,
+    );
     assert!(ok, "{out}");
     assert!(
         out.contains("codex: updated MCP server conde in ~/.codex/config.toml"),
@@ -1187,7 +1207,7 @@ fn claude_servers(env: &Env, servers: Value) {
 fn another_instances_conde_entry_stays_and_this_one_registers_as_conde_board() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(true, true, false, false);
+    let opts = Options::select(true, true, false, false, false);
     let other = other_instance(&root);
     let theirs = json!({"type": "stdio", "command": other, "args": ["mcp"], "env": {}});
     claude_servers(&env, json!({"conde": theirs}));
@@ -1318,7 +1338,7 @@ fn another_instances_conde_entry_stays_and_this_one_registers_as_conde_board() {
 fn another_socket_or_a_remote_server_is_another_instance_and_without_a_board_the_name_is_conde_2() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(true, true, false, false);
+    let opts = Options::select(true, true, false, false, false);
     let exe = env.exe.display().to_string();
     // our binary serving another socket
     let theirs = json!({"type": "stdio", "command": exe, "args": ["mcp"], "env": {"CONDE_SOCK": "/elsewhere/conde.sock"}});
@@ -1360,7 +1380,7 @@ fn another_socket_or_a_remote_server_is_another_instance_and_without_a_board_the
 fn our_own_or_a_dead_conde_entry_is_updated_in_place() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(true, false, false, false);
+    let opts = Options::select(true, false, false, false, false);
     let exe = env.exe.display().to_string();
     enrolled(&env);
     // ours on our socket, with other args: updated under its name
@@ -1411,7 +1431,7 @@ fn an_entry_without_conde_sock_means_the_default_socket_and_a_bare_name_is_found
         path: format!("/nonexistent:{}", root.join("bin").display()),
         ..env(&root, Os::Linux)
     };
-    let opts = Options::select(true, false, false, false);
+    let opts = Options::select(true, false, false, false, false);
     let old_style =
         json!({"type": "stdio", "command": "conde", "args": ["mcp"], "env": {"TOKEN": "t"}});
 
@@ -1459,8 +1479,12 @@ fn an_entry_without_conde_sock_means_the_default_socket_and_a_bare_name_is_found
 }
 
 #[test]
-fn both_skills_name_the_mcp_server_in_one_rewritable_place() {
-    for skill in [setup::CLAUDE_SKILL, setup::CODEX_SKILL] {
+fn every_skill_names_the_mcp_server_in_one_rewritable_place() {
+    for skill in [
+        setup::CLAUDE_SKILL,
+        setup::CODEX_SKILL,
+        setup::ANTIGRAVITY_SKILL,
+    ] {
         assert_eq!(skill.matches("tools of the `conde` MCP server").count(), 1);
         let renamed = setup::skill_text(skill, "conde-dakai", None, &[]);
         assert!(
@@ -1475,7 +1499,11 @@ fn both_skills_name_the_mcp_server_in_one_rewritable_place() {
 #[cfg(unix)]
 #[test]
 fn skills_name_the_enrolled_board_or_a_placeholder() {
-    for skill in [setup::CLAUDE_SKILL, setup::CODEX_SKILL] {
+    for skill in [
+        setup::CLAUDE_SKILL,
+        setup::CODEX_SKILL,
+        setup::ANTIGRAVITY_SKILL,
+    ] {
         let none = setup::skill_text(skill, "conde", None, &[]);
         let acme = setup::skill_text(skill, "conde", Some("acme"), &["acme".into()]);
         assert!(none.contains("(alias `<alias>`)") && none.contains("--board <alias>"));
@@ -1501,7 +1529,7 @@ fn skills_name_the_enrolled_board_or_a_placeholder() {
     // setup writes the enrolled alias; check flags a skill with another board's text, then agrees
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(true, true, false, false);
+    let opts = Options::select(true, true, false, false, false);
     let mut host = Fake::new(&env, &["claude", "codex"]);
     enrolled(&env);
     let old = setup::skill_text(
@@ -1638,7 +1666,7 @@ fn verify(env: &Env, opts: &Options, host: &mut Fake) -> (bool, String) {
 fn check_reports_each_part_and_changes_nothing() {
     let root = temp_root();
     let env = env(&root, Os::MacOs);
-    let opts = Options::select(false, false, false, true);
+    let opts = Options::select(false, false, false, false, true);
     let mut host = Fake::new(&env, &["claude", "codex"]);
 
     let (ok, out) = verify(&env, &opts, &mut host);
@@ -1710,14 +1738,22 @@ fn check_skips_a_harness_that_is_not_installed_and_reads_toml_semantically() {
     .unwrap();
     let mut host = Fake::new(&env, &["codex", "systemctl"]);
     host.alive = true;
-    let (ok, out) = run(&env, &Options::select(false, true, true, false), &mut host);
+    let (ok, out) = run(
+        &env,
+        &Options::select(false, true, false, true, false),
+        &mut host,
+    );
     assert!(ok, "{out}");
     assert!(
         !read(&env.codex_config()).contains("[mcp_servers.conde]"),
         "the layout stays inline"
     );
 
-    let (ok, out) = verify(&env, &Options::select(false, false, false, true), &mut host);
+    let (ok, out) = verify(
+        &env,
+        &Options::select(false, false, false, false, true),
+        &mut host,
+    );
     assert!(ok, "{out}");
     assert!(out.contains("skip    claude: Claude Code not found on this machine; rerun conde setup after installing it"), "{out}");
     assert!(
@@ -1735,7 +1771,7 @@ fn check_skips_a_harness_that_is_not_installed_and_reads_toml_semantically() {
 #[cfg(unix)]
 #[test]
 fn setup_and_check_agree_on_whether_codex_is_installed() {
-    let opts = Options::select(false, true, false, false);
+    let opts = Options::select(false, true, false, false, false);
     let skip =
         "skip    codex: Codex not found on this machine; rerun conde setup after installing it\n";
 
@@ -1782,8 +1818,72 @@ fn setup_and_check_agree_on_whether_codex_is_installed() {
 }
 
 #[test]
+fn antigravity_gets_one_plugin_of_its_own() {
+    let opts = Options::select(false, false, true, false, false);
+    let root = temp_root();
+    let env = env(&root, Os::Linux);
+    let skip = "skip    antigravity: Antigravity CLI not found on this machine; rerun conde setup after installing it\n";
+    let mut host = Fake::new(&env, &[]);
+    for (ok, out) in [run(&env, &opts, &mut host), verify(&env, &opts, &mut host)] {
+        assert!(ok && out.contains(skip), "{out}");
+    }
+    assert!(!root.join("home/.gemini").exists());
+
+    let mut host = Fake::new(&env, &["agy"]);
+    let (ok, out) = verify(&env, &opts, &mut host);
+    assert!(!ok && out.contains("ISSUE   antigravity: plugin ~/.gemini/config/plugins/conde/plugin.json missing; run: conde setup"), "{out}");
+    let (ok, out) = run(&env, &opts, &mut host);
+    assert!(
+        ok && out.contains(
+            "antigravity: plugin wrote ~/.gemini/config/plugins/conde (skill, MCP server, hook)\n"
+        ),
+        "{out}"
+    );
+    assert!(host.take_calls().is_empty());
+    let plugin = env.antigravity_plugin("conde");
+    let json = |f: &str| serde_json::from_str::<Value>(&read(&plugin.join(f))).unwrap();
+    assert_eq!(json("plugin.json")["name"], "conde");
+    let server = &json("mcp_config.json")["mcpServers"]["conde"];
+    assert_eq!(server["command"], env.exe.to_str().unwrap());
+    assert_eq!(server["args"], json!(["mcp"]));
+    assert_eq!(server["env"]["CONDE_SOCK"], env.socket.to_str().unwrap());
+    assert_eq!(server["tools"]["send"], json!({"eager": true}));
+    assert_eq!(
+        json("hooks.json")["conde-route"]["PreInvocation"][0]["command"],
+        format!("'{}' antigravity-hook", env.exe.display())
+    );
+    assert!(read(&plugin.join("skills/conde/SKILL.md")).contains("(`agy --conversation <id>`)"));
+    let (ok, out) = verify(&env, &opts, &mut host);
+    assert!(
+        ok && out.contains("ok      antigravity: plugin ~/.gemini/config/plugins/conde (skill, MCP server, hook) up to date"),
+        "{out}"
+    );
+    let before = files(&root);
+    let (ok, out) = run(&env, &opts, &mut host);
+    assert!(
+        ok && out.contains("antigravity: plugin unchanged "),
+        "{out}"
+    );
+    assert_eq!(files(&root), before);
+
+    // a plugin of that name that is not conde's stays
+    let manifest = "{\"name\": \"conde\", \"mine\": true}";
+    std::fs::remove_dir_all(&plugin).unwrap();
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(plugin.join("plugin.json"), manifest).unwrap();
+    let (ok, out) = run(&env, &opts, &mut host);
+    assert!(
+        ok && out.contains("plugin conde belongs to another conde instance")
+            && out.contains("plugin wrote ~/.gemini/config/plugins/conde-2 "),
+        "{out}"
+    );
+    assert_eq!(read(&plugin.join("plugin.json")), manifest);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn setup_and_check_agree_on_whether_claude_code_is_installed() {
-    let opts = Options::select(true, false, false, false);
+    let opts = Options::select(true, false, false, false, false);
     let skip = "skip    claude: Claude Code not found on this machine; rerun conde setup after installing it\n";
 
     // neither the binary nor ~/.claude: both skip with the same line, nothing is written
@@ -1838,7 +1938,7 @@ fn setup_and_check_agree_on_whether_claude_code_is_installed() {
 #[test]
 fn an_exited_job_is_not_a_running_bridge() {
     let root = temp_root();
-    let opts = Options::select(false, false, true, false);
+    let opts = Options::select(false, false, false, true, false);
 
     // launchd still has the job loaded, but it exited and nobody answers
     let mac = env(&root, Os::MacOs);
@@ -1991,7 +2091,7 @@ fn an_enrolled_v1_host_moves_its_credential_and_the_human_reviews_its_names() {
 
     let (ok, out) = run(
         &env,
-        &Options::select(false, false, false, false),
+        &Options::select(false, false, false, false, false),
         &mut host,
     );
     assert!(ok, "{out}");
@@ -2063,7 +2163,7 @@ fn unattended_setup_asks_nothing_at_a_terminal() {
     let mut out = Vec::new();
     let ok = setup::run(
         &env,
-        &Options::select(false, false, false, false),
+        &Options::select(false, false, false, false, false),
         &mut setup::Unattended(&mut host),
         &mut out,
     )
@@ -2098,7 +2198,7 @@ fn without_an_instruction_nothing_is_published() {
         .insert("host.migrate_v2", Ok(manifest(&["desk"])));
     let (ok, out) = run(
         &env,
-        &Options::select(false, false, false, false),
+        &Options::select(false, false, false, false, false),
         &mut host,
     );
     assert!(ok, "{out}");
@@ -2125,7 +2225,7 @@ fn without_an_instruction_nothing_is_published() {
         "nothing applied"
     );
     // the flag sets the default without asking
-    let mut opts = Options::select(false, false, false, false);
+    let mut opts = Options::select(false, false, false, false, false);
     opts.default_board = Some("dakai".into());
     let (_, out) = run(&env, &opts, &mut host);
     assert!(
@@ -2201,7 +2301,7 @@ fn each_publish_flag_decides_the_switch() {
     host.daemon.insert("board.info", Ok(board_info(false)));
     host.daemon.insert("host.migrate_preview", Ok(preview()));
     host.daemon.insert("host.migrate_v2", Ok(manifest(&[])));
-    let mut opts = Options::select(false, false, false, false);
+    let mut opts = Options::select(false, false, false, false, false);
     opts.publish = Some(Publish::Nothing);
     let (ok, out) = run(&env, &opts, &mut host);
     assert!(
@@ -2390,7 +2490,7 @@ fn a_running_bridge_of_another_build_is_reported_and_restarted() {
         } else {
             env(&root, os)
         };
-        let opts = Options::select(false, false, true, false);
+        let opts = Options::select(false, false, false, true, false);
         let mut host = Fake::new(&env, &["systemctl"]);
         run(&env, &opts, &mut host);
         host.take_calls();
@@ -2494,7 +2594,7 @@ fn a_running_bridge_of_another_build_is_reported_and_restarted() {
 fn the_linger_hint_appears_only_when_linger_is_off() {
     let root = temp_root();
     let env = env(&root, Os::Linux);
-    let opts = Options::select(false, false, true, false);
+    let opts = Options::select(false, false, false, true, false);
     let hint =
         "service: without a desktop login session, also run: loginctl enable-linger \"$USER\"";
     for (on_path, linger, shown) in [
@@ -2529,7 +2629,7 @@ fn a_running_bridge_that_predates_boards_is_restarted() {
         } else {
             env(&root, os)
         };
-        let opts = Options::select(false, false, true, false);
+        let opts = Options::select(false, false, false, true, false);
         let mut host = Fake::new(&env, &["systemctl"]);
         run(&env, &opts, &mut host);
         host.take_calls();
@@ -2958,7 +3058,7 @@ fn welcome_setup(welcome: Value) -> String {
     host.daemon.insert("board.info", Ok(info));
     let (ok, out) = run(
         &env,
-        &Options::select(false, false, false, false),
+        &Options::select(false, false, false, false, false),
         &mut host,
     );
     assert!(ok, "{out}");

@@ -374,7 +374,8 @@ fn endpoint_of(address: &str) -> Option<Endpoint> {
         Kind::Mailbox => Some(Endpoint::Mailbox {
             mailbox_id: a.target,
         }),
-        Kind::Human => None,
+        // a v1 bridge delivers into Claude and Codex only
+        Kind::Antigravity | Kind::Human => None,
     }
 }
 

@@ -3,7 +3,8 @@
 //! From kond, made symmetric: `CODEX_THREAD_ID` is authoritative unless the
 //! nearest harness process above us is Claude; `CLAUDE_CODE_SESSION_ID` unless
 //! it is Codex (a Codex child never inherits its parent Claude session);
-//! `human:<USER>` only when a successful walk of the process ancestry found no
+//! `ANTIGRAVITY_ROOT_CONVERSATION_ID` when it is `agy`, which in turn never takes another
+//! harness's marker; `human:<USER>` only when a successful walk of the process ancestry found no
 //! harness at all (a marker-less shell under an agent, or one whose ancestry
 //! cannot be read, must never act as the human).
 
@@ -13,6 +14,7 @@ use thiserror::Error;
 pub enum Harness {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Harness {
@@ -20,10 +22,11 @@ impl Harness {
         match self {
             Harness::Claude => "claude",
             Harness::Codex => "codex",
+            Harness::Antigravity => "antigravity",
         }
     }
 
-    /// A program name or path: `claude` or `codex` (npm's native `claude.exe` too), an
+    /// A program name or path: `claude`, `codex` or `agy` (npm's native `claude.exe` too), an
     /// unrenamed Codex release binary, or Claude Code's native install, a binary named after
     /// its version in `claude/versions/`.
     fn from_program(name: &str) -> Option<Harness> {
@@ -32,6 +35,7 @@ impl Harness {
         match base.strip_suffix(".exe").unwrap_or(base) {
             "claude" => Some(Harness::Claude),
             "codex" => Some(Harness::Codex),
+            "agy" => Some(Harness::Antigravity),
             stem if is_codex_release(stem) => Some(Harness::Codex),
             _ => (!base.is_empty()
                 && parts.next() == Some("versions")
@@ -141,12 +145,17 @@ pub enum IdentityError {
     )]
     InheritedClaudeMarker(&'static str),
     #[error(
+        "cannot determine identity: the markers of an Antigravity conversation and of another agent session are \
+         both set, and no agent process above this one says which it is; refusing to guess"
+    )]
+    AmbiguousMarkers,
+    #[error(
         "cannot determine identity: no session markers, and cannot determine the process ancestry; \
          refusing to act as the human"
     )]
     UnknownAncestry,
     #[error(
-        "cannot determine identity: no CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID / USER in environment"
+        "cannot determine identity: no CLAUDE_CODE_SESSION_ID / CODEX_THREAD_ID / ANTIGRAVITY_CONVERSATION_ID / USER in environment"
     )]
     NoMarkers,
 }
@@ -156,6 +165,8 @@ pub enum IdentityError {
 pub struct Markers {
     pub codex_thread: Option<String>,
     pub claude_session: Option<String>,
+    /// The root conversation of an Antigravity shell: its subagents act as the conversation.
+    pub antigravity: Option<String>,
     pub user: Option<String>,
 }
 
@@ -165,6 +176,8 @@ impl Markers {
         Markers {
             codex_thread: var("CODEX_THREAD_ID"),
             claude_session: var("CLAUDE_CODE_SESSION_ID"),
+            antigravity: var("ANTIGRAVITY_ROOT_CONVERSATION_ID")
+                .or_else(|| var("ANTIGRAVITY_CONVERSATION_ID")),
             user: var(crate::util::USER_VAR),
         }
     }
@@ -181,16 +194,34 @@ pub fn derive_address<A: Into<Ancestry>>(
     let mut cached: Option<Ancestry> = None;
     let mut ancestor =
         || *cached.get_or_insert_with(|| ancestry.take().map_or(Ancestry::Unknown, |f| f().into()));
+    if let Some(conversation) = &m.antigravity {
+        match ancestor() {
+            Ancestry::Harness(Harness::Antigravity) => {
+                return Ok(format!("antigravity:{conversation}"));
+            }
+            // a Claude or Codex session started from an Antigravity shell inherits the marker
+            Ancestry::Harness(_) => {}
+            Ancestry::NoHarness | Ancestry::Unknown => {
+                return match (&m.codex_thread, &m.claude_session) {
+                    (None, None) => Ok(format!("antigravity:{conversation}")),
+                    _ => Err(IdentityError::AmbiguousMarkers),
+                };
+            }
+        }
+    }
     if let Some(thread) = &m.codex_thread
-        && ancestor() != Ancestry::Harness(Harness::Claude)
+        && !matches!(
+            ancestor(),
+            Ancestry::Harness(Harness::Claude | Harness::Antigravity)
+        )
     {
         return Ok(format!("codex:{thread}"));
     }
     if let Some(session) = &m.claude_session {
         return match ancestor() {
-            Ancestry::Harness(Harness::Codex) => Err(IdentityError::InheritedClaudeMarker(
-                Harness::Codex.as_str(),
-            )),
+            Ancestry::Harness(h @ (Harness::Codex | Harness::Antigravity)) => {
+                Err(IdentityError::InheritedClaudeMarker(h.as_str()))
+            }
             _ => Ok(format!("claude:{session}")),
         };
     }
@@ -221,32 +252,49 @@ pub trait ProcessTable {
 
 /// Walk from `start` up the parent chain to the nearest harness.
 pub fn walk(table: &impl ProcessTable, start: u32) -> Ancestry {
+    walk_to(table, start).0
+}
+
+/// [`walk`], and the pid it ended at: the harness's own when it found one.
+fn walk_to(table: &impl ProcessTable, start: u32) -> (Ancestry, u32) {
     let mut pid = start;
     for _ in 0..64 {
         let Some(entry) = table.entry(pid) else {
-            return Ancestry::Unknown;
+            return (Ancestry::Unknown, pid);
         };
         if let Some(h) = entry.names.iter().find_map(|n| Harness::from_program(n)) {
-            return Ancestry::Harness(h);
+            return (Ancestry::Harness(h), pid);
         }
         if entry.ppid <= 1 {
-            return Ancestry::NoHarness;
+            return (Ancestry::NoHarness, pid);
         }
         pid = entry.ppid;
     }
-    Ancestry::Unknown
+    (Ancestry::Unknown, pid)
 }
 
 /// This process's ancestry, read from the OS process table.
 pub fn harness_ancestor() -> Ancestry {
+    ancestor().0
+}
+
+/// The pid of the Antigravity process this one runs under, when that is the nearest harness.
+pub fn antigravity_pid() -> Option<u32> {
+    match ancestor() {
+        (Ancestry::Harness(Harness::Antigravity), pid) => Some(pid),
+        _ => None,
+    }
+}
+
+fn ancestor() -> (Ancestry, u32) {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        walk(&SystemTable, std::process::id())
+        walk_to(&SystemTable, std::process::id())
     }
     #[cfg(windows)]
     {
         match crate::win::process_snapshot() {
-            Ok(rows) => walk(
+            Ok(rows) => walk_to(
                 &WindowsTable {
                     rows,
                     created: conde_transport::win::process_created,
@@ -254,12 +302,12 @@ pub fn harness_ancestor() -> Ancestry {
                 },
                 std::process::id(),
             ),
-            Err(_) => Ancestry::Unknown,
+            Err(_) => (Ancestry::Unknown, 0),
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
-        Ancestry::Unknown
+        (Ancestry::Unknown, 0)
     }
 }
 
@@ -497,12 +545,73 @@ mod tests {
         Markers {
             codex_thread: codex.map(Into::into),
             claude_session: claude.map(Into::into),
+            antigravity: None,
             user: user.map(Into::into),
         }
     }
 
     const CLAUDE: Ancestry = Ancestry::Harness(Harness::Claude);
     const CODEX: Ancestry = Ancestry::Harness(Harness::Codex);
+    const AGY: Ancestry = Ancestry::Harness(Harness::Antigravity);
+
+    #[test]
+    fn an_antigravity_shell_is_its_conversation_whatever_it_inherited() {
+        let mut m = markers(Some("t1"), Some("s1"), Some("me"));
+        m.antigravity = Some("c1".into());
+        assert_eq!(derive_address(&m, || AGY).unwrap(), "antigravity:c1");
+        // a session started from that shell keeps its own identity
+        assert_eq!(derive_address(&m, || CLAUDE).unwrap(), "claude:s1");
+        assert_eq!(derive_address(&m, || CODEX).unwrap(), "codex:t1");
+        for unseen in [Ancestry::Unknown, Ancestry::NoHarness] {
+            assert_eq!(
+                derive_address(&m, || unseen),
+                Err(IdentityError::AmbiguousMarkers)
+            );
+            let alone = Markers {
+                antigravity: Some("c1".into()),
+                ..Markers::default()
+            };
+            assert_eq!(derive_address(&alone, || unseen).unwrap(), "antigravity:c1");
+        }
+    }
+
+    #[test]
+    fn under_agy_no_other_harness_marker_and_no_human_counts() {
+        let refused = Err(IdentityError::UnderHarness("antigravity"));
+        assert_eq!(
+            derive_address(&markers(Some("t1"), None, Some("me")), || AGY),
+            refused
+        );
+        assert_eq!(
+            derive_address(&markers(None, None, Some("me")), || AGY),
+            refused
+        );
+        assert_eq!(
+            derive_address(&markers(None, Some("s1"), Some("me")), || AGY),
+            Err(IdentityError::InheritedClaudeMarker("antigravity"))
+        );
+        let mut inherited = markers(None, None, Some("me"));
+        inherited.antigravity = Some("c1".into());
+        assert_eq!(
+            derive_address(&inherited, || CLAUDE),
+            Err(IdentityError::UnderHarness("claude"))
+        );
+    }
+
+    #[test]
+    fn the_walk_names_the_agy_process_it_ended_at() {
+        let entry = |ppid, name: &str| ProcEntry {
+            ppid,
+            names: vec![name.to_string()],
+        };
+        let table = Fake(HashMap::from([
+            (9, entry(8, "conde")),
+            (8, entry(7, "/bin/bash")),
+            (7, entry(5, "/home/me/.local/bin/agy")),
+            (5, entry(1, "claude")),
+        ]));
+        assert_eq!(walk_to(&table, 9), (AGY, 7));
+    }
 
     #[test]
     fn codex_is_authoritative_outside_claude() {

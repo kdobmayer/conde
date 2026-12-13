@@ -268,13 +268,22 @@ fn failed_and_dropped_retry_but_duplicate_drop_is_ignored() {
     assert_eq!(b.status_of(&mid, "bob"), "pending");
 }
 
-/// Carol's Claude session closes: no attempt, however long it stays away; the message waits
-/// unread and goes out on the first pass after the session is back.
+/// Carol's Claude session, or her Antigravity conversation, closes: no attempt, however long it
+/// stays away; the message waits unread and goes out on the first pass after it is back.
 #[test]
 fn a_closed_session_gets_no_attempt_and_the_message_on_its_return() {
+    for carol in [CAROL, "antigravity:c-carol"] {
+        closed_and_back(carol);
+    }
+}
+
+fn closed_and_back(carol: &str) {
     let b = setup();
+    if carol != CAROL {
+        b.register(carol, "carol");
+    }
     let mut br = b.bridge(FakeNotifier {
-        dead: vec!["claude:s-carol@box".into()],
+        dead: vec![format!("{carol}@box")],
         ..Default::default()
     });
     let mid = b.send(ALICE, "carol", "x");
@@ -285,7 +294,7 @@ fn a_closed_session_gets_no_attempt_and_the_message_on_its_return() {
     assert_eq!(br.notifier().sent.len(), 0);
     assert_eq!(b.d.with_conn(|tx| tx.attempts()).unwrap(), []);
     assert_eq!(b.status_of(&mid, "carol"), "pending");
-    let unread = b.ok(CAROL, "inbox.list", json!({}));
+    let unread = b.ok(carol, "inbox.list", json!({}));
     assert_eq!(unread["items"][0]["message_id"], mid.as_str(), "{unread}");
     let sent = b.ok(ALICE, "receipt.list", json!({}));
     assert_eq!(
@@ -294,7 +303,7 @@ fn a_closed_session_gets_no_attempt_and_the_message_on_its_return() {
     );
     br.notifier().dead.clear();
     br.pass().unwrap();
-    assert_eq!(br.notifier().sent_to("claude:s-carol").len(), 1);
+    assert_eq!(br.notifier().sent_to(carol).len(), 1);
     assert_eq!(b.status_of(&mid, "carol"), "notified");
 }
 

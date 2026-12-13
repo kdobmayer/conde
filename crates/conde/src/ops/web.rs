@@ -639,7 +639,7 @@ pub fn fleet(ctx: &Ctx, _body: &Value) -> OpResult<Value> {
         .into_iter()
         .map(|e| ((e.host, e.kind, e.target), e.seen_at))
         .collect();
-    // Reached: delivered, or accepted on a codex row; a mailbox row counts delivered only, which
+    // Reached: delivered, or accepted on a codex or antigravity row; a mailbox row counts delivered only, which
     // is what a confirmed Codex reach is normalized to (the rule lives in `agent_health`).
     let health: HashMap<String, _> = ctx
         .db

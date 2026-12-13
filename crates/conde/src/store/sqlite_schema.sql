@@ -27,13 +27,13 @@ CREATE TABLE IF NOT EXISTS agents(
     owner_id INTEGER NOT NULL REFERENCES users(user_id),
     name_lower TEXT NOT NULL,
     display TEXT,
-    address_kind TEXT CHECK (address_kind IN ('claude', 'codex', 'human', 'mailbox')),
+    address_kind TEXT CHECK (address_kind IN ('claude', 'codex', 'antigravity', 'human', 'mailbox')),
     address_target TEXT,
     host_id TEXT,
     binding_version INTEGER NOT NULL DEFAULT 0,
     pinned_address TEXT,
     retired_at TEXT,
-    actor_kind TEXT CHECK (actor_kind IN ('claude', 'codex', 'human', 'service')),
+    actor_kind TEXT CHECK (actor_kind IN ('claude', 'codex', 'antigravity', 'human', 'service')),
     UNIQUE (owner_id, name_lower)
 );
 CREATE INDEX IF NOT EXISTS agents_by_address ON agents(address_kind, address_target, host_id);

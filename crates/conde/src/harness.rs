@@ -1,6 +1,7 @@
 //! Delivery into the harness sessions on this host: Claude Code over its
 //! session socket (receipts come back to one long-lived reply socket), Codex
-//! over the app-server (falling back to `codex queue`).
+//! over the app-server (falling back to `codex queue`), Antigravity through
+//! `agy agentapi` ([`crate::antigravity`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use conde_transport::{
 };
 
 use crate::address::{Address, Kind};
+use crate::antigravity::{Sender as AntigravitySender, Sessions as AntigravitySessions};
 use crate::notify::{Notifier, NotifyOutcome, Receipt, ReceiptStatus};
 
 /// After a send, how long a pass waits for an immediate receipt (held,
@@ -26,6 +28,7 @@ pub struct HarnessNotifier {
     attempts: HashMap<String, String>,
     receipt_wait: Duration,
     sent_since_poll: bool,
+    antigravity: AntigravitySender,
 }
 
 impl HarnessNotifier {
@@ -37,6 +40,7 @@ impl HarnessNotifier {
             attempts: HashMap::new(),
             receipt_wait: RECEIPT_WAIT,
             sent_since_poll: false,
+            antigravity: AntigravitySender::new(AntigravitySessions::from_env()),
         }
     }
 
@@ -44,6 +48,12 @@ impl HarnessNotifier {
     /// the next notification is not held back; the receipt is read at a later poll.
     pub fn without_receipt_wait(mut self) -> HarnessNotifier {
         self.receipt_wait = Duration::ZERO;
+        self
+    }
+
+    /// Reads Antigravity's conversations from `sessions` instead of the user's own directories.
+    pub fn with_antigravity(mut self, sessions: AntigravitySessions) -> HarnessNotifier {
+        self.antigravity = AntigravitySender::new(sessions);
         self
     }
 
@@ -131,6 +141,10 @@ impl Notifier for HarnessNotifier {
                 Ok(CodexOutcome::Queued) => NotifyOutcome::Held,
                 Err(e) => NotifyOutcome::Failed(e.to_string()),
             },
+            Kind::Antigravity => match self.antigravity.send(&address.target, text) {
+                Ok(()) => NotifyOutcome::Accepted,
+                Err(why) => NotifyOutcome::Failed(why),
+            },
             Kind::Human => NotifyOutcome::Failed("no push transport for humans".into()),
             Kind::Mailbox => NotifyOutcome::Failed("a mailbox is not a harness".into()),
         };
@@ -174,6 +188,7 @@ impl Notifier for HarnessNotifier {
     /// Claude: the session is published and its socket exists. Codex: a thread
     /// id stays resumable, so it is always live (a queued notification waits
     /// for the thread's next turn; abandoning it would only queue it again).
+    /// Antigravity: the conversation is open and said how to reach it.
     fn is_live(&mut self, address: &Address) -> bool {
         self.live(std::slice::from_ref(address)) == [true]
     }
@@ -188,6 +203,7 @@ impl Notifier for HarnessNotifier {
             .map(|a| match a.kind {
                 Kind::Claude => sessions.contains(&a.target),
                 Kind::Codex | Kind::Human => true,
+                Kind::Antigravity => self.antigravity.is_live(&a.target),
                 Kind::Mailbox => false,
             })
             .collect()
@@ -262,6 +278,12 @@ pub fn doctor_checks(notifier: &HarnessNotifier, actor: Option<&str>) -> Vec<(bo
         )),
         None => out.push((!is("codex"), "codex: cannot locate the codex home (CODEX_HOME and HOME unset)".to_string())),
     }
+    out.extend(
+        notifier
+            .antigravity
+            .sessions()
+            .doctor(caller.filter(|_| is("antigravity")).map(|(_, id)| id)),
+    );
     out
 }
 

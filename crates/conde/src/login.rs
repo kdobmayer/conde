@@ -666,7 +666,7 @@ fn set_up(out: &mut dyn std::io::Write) -> anyhow::Result<bool> {
     use crate::setup::{Env, Options, System, Unattended, adopt_home_bin};
     let opts = Options {
         skip_welcome: true,
-        ..Options::select(false, false, false, true)
+        ..Options::select(false, false, false, false, true)
     };
     let env = Env::from_process()?;
     // run from the binary's old place (Windows), setup names the new one

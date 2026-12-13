@@ -34,6 +34,7 @@ use self::mux::{Delivery, Mux};
 pub use self::mux::{OriginStats, Tuning};
 use self::resolve::{Target, order_key, qualify, resolve};
 use crate::address::{Address, Kind};
+use crate::antigravity::Sessions as Antigravity;
 use crate::boards;
 use crate::bridge::Bridge;
 use crate::dispatch::{Dispatcher, Principal};
@@ -62,6 +63,8 @@ pub struct Options {
     pub config_dir: Option<PathBuf>,
     /// Claude's config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude` when `None`).
     pub claude_config: Option<PathBuf>,
+    /// Antigravity CLI's directory (`~/.gemini/antigravity-cli` when `None`).
+    pub antigravity_dir: Option<PathBuf>,
     pub interval: Duration,
     /// One local delivery pass and exit (no socket, no boards).
     pub once: bool,
@@ -87,6 +90,7 @@ impl Options {
             socket,
             config_dir: None,
             claude_config: None,
+            antigravity_dir: None,
             interval: Duration::from_secs(1),
             once: false,
             server: None,
@@ -97,6 +101,19 @@ impl Options {
             user: None,
             tuning: Tuning::default(),
         }
+    }
+
+    fn antigravity(&self) -> Antigravity {
+        Antigravity::new(
+            self.antigravity_dir
+                .clone()
+                .unwrap_or_else(crate::antigravity::app_dir),
+            self.data_dir.clone(),
+        )
+    }
+
+    fn notifier(&self) -> HarnessNotifier {
+        HarnessNotifier::new(self.claude_config.clone()).with_antigravity(self.antigravity())
     }
 }
 
@@ -111,7 +128,7 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
              conde/boards/ (conde setup rewrites the service)"
         );
     }
-    let notifier = HarnessNotifier::new(opts.claude_config.clone());
+    let notifier = opts.notifier();
     if opts.once {
         let (d, p) = open_local(&opts)?;
         let mut bridge = Bridge::new(d.clone(), d.bridge_principal(&p), notifier);
@@ -213,6 +230,7 @@ pub struct Core {
     pub(crate) config_dir: PathBuf,
     pub(crate) db_path: PathBuf,
     claude_config: Option<PathBuf>,
+    antigravity: Antigravity,
     pub(crate) rt: tokio::runtime::Handle,
     /// The v1 credential file's state, while it is not moved into `boards/` (doctor).
     legacy: Mutex<Option<String>>,
@@ -278,6 +296,7 @@ impl Core {
             Kind::Claude => conde_transport::discover_claude(self.claude_config.as_deref())
                 .iter()
                 .any(|s| s.session_id == a.target),
+            Kind::Antigravity => self.antigravity.is_live(&a.target),
             _ => true,
         }
     }
@@ -398,6 +417,7 @@ impl Daemon {
             config_dir,
             db_path: opts.data_dir.join("conde.db"),
             claude_config: opts.claude_config.clone(),
+            antigravity: opts.antigravity(),
             rt: tokio::runtime::Handle::current(),
             legacy: Mutex::default(),
         });
@@ -1223,7 +1243,8 @@ impl Core {
             add(true, format!("recent delivery failure: {f}"));
         }
         for (ok, text) in doctor_checks(
-            &HarnessNotifier::new(self.claude_config.clone()),
+            &HarnessNotifier::new(self.claude_config.clone())
+                .with_antigravity(self.antigravity.clone()),
             actor.as_deref(),
         ) {
             add(ok, text);
@@ -1566,6 +1587,7 @@ impl Core {
             config_dir: dir.join("config"),
             db_path: dir.join("conde.db"),
             claude_config: None,
+            antigravity: Antigravity::new(dir.join("agy"), dir.to_path_buf()),
             rt,
             legacy: Mutex::default(),
         });

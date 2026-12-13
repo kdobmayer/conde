@@ -152,7 +152,7 @@ pub fn run(opts: Options, server: &str) -> anyhow::Result<()> {
     let _rt = runtime.enter();
     // Bind first: a second daemon must fail here, before its hello fences the running bridge.
     let socket = bind(&opts.socket)?;
-    let notifier = HarnessNotifier::new(opts.claude_config.clone());
+    let notifier = opts.notifier();
     let mut config = BridgeConfig::new(url.clone(), creds.key.clone(), creds.host_id.clone());
     config.endpoints = endpoints(&notifier);
     if let Some(t) = opts.idle_timeout {

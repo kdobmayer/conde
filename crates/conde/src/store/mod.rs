@@ -71,7 +71,7 @@ pub struct Agent {
     pub pinned: Option<String>,
     /// Its owner retired it (`conde retire`): unbound, out of the lists, its history kept.
     pub retired: bool,
-    /// What the name stands for (`claude`, `codex`, `human`, `service`); descriptive only,
+    /// What the name stands for (`claude`, `codex`, `antigravity`, `human`, `service`); descriptive only,
     /// routing reads the address.
     pub actor_kind: Option<String>,
 }
@@ -659,7 +659,7 @@ pub struct AgentHealth {
     pub held: i64,
     /// Notifications still pending or dispatching for a message older than the cutoff.
     pub stuck: i64,
-    /// When the newest attempt reached the recipient (delivered; accepted for Codex); None when
+    /// When the newest attempt reached the recipient (delivered; accepted for Codex and Antigravity); None when
     /// none did, or when the ones that did carry no time (recorded before `settled_at` existed
     /// or by an older server during a roll).
     pub last_reached: Option<String>,
@@ -1133,7 +1133,8 @@ pub trait Tx {
     /// Inserts a pending notification; an existing id is left untouched.
     fn insert_notification(&self, n: &NewNotification) -> StoreResult<()>;
     /// Pending notifications due at `now` whose recipient is bound on `host`, by due time then
-    /// insertion order. A Claude or mailbox recipient counts only while it is a live endpoint.
+    /// insertion order. A Claude, Antigravity or mailbox recipient counts only while it is a live
+    /// endpoint.
     fn due_notifications(
         &self,
         now: i64,
@@ -1213,7 +1214,7 @@ pub trait Tx {
     /// notifications (pending, dispatching, notified, held): a read or delivered one keeps its attempts.
     /// The server's Slack sends ([`SLACK_INSTANCE`]) are never a bridge's to abandon.
     fn stale_attempts(&self, bridge_instance: &str, host: &str) -> StoreResult<Vec<StaleAttempt>>;
-    /// This instance's holds on Claude or mailbox recipients of `host` whose session or
+    /// This instance's holds on Claude, Antigravity or mailbox recipients of `host` whose session or
     /// mailbox is not a live endpoint.
     fn gone_holds(&self, bridge_instance: &str, host: &str) -> StoreResult<Vec<String>>;
     /// The instance's attempts still without a first outcome (status 'dispatching').

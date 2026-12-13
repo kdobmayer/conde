@@ -402,6 +402,7 @@ each harness before reporting, so the server never infers the harness from a mai
 | Claude late receipts | as v1 (`held`, `delivered`, `expired`, `denied`, `refused`, `dropped`) |
 | Codex injection accepted (confirmed reach) | `delivered` |
 | Codex queued for the thread's next turn | `held` |
+| Antigravity took the message (confirmed reach) | `delivered` |
 | any transport failure | `failed` |
 
 Reasons are a closed set: `recipient unavailable`, `recipient offline`, `recipient session replaced`,
@@ -414,7 +415,7 @@ conde-generated metadata; the text a user chooses to send is not filtered.
 
 **Endpoint reporting.** The v2 hello and the 5-second rescan report only
 `Mailbox{mailbox_id}` for publications whose local agent is bound to a live session (Claude:
-`live_claude`; Codex and human: bound counts as live, since Codex threads cannot be listed). No
+`live_claude`; Antigravity: open and with a known route; Codex and human: bound counts as live, since Codex threads cannot be listed). No
 session or thread id is reported. The server abandons holds on a mailbox that leaves the set (the v1
 `gone_claude_holds`, extended to the mailbox kind); a hold whose message the recipient has read
 settles its notification as read instead. A replacement behind an unchanged mailbox is handled

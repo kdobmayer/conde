@@ -749,11 +749,13 @@ fn dm_delivery(ctx: &Ctx, message_id: &str, recipient: &str) -> OpResult<Option<
     }))
 }
 
-/// Whether the recipient is a Claude session or a mailbox that is not a live endpoint: no
-/// attempt is made until it is back.
+/// Whether the recipient is a Claude session, an Antigravity conversation or a mailbox that is
+/// not a live endpoint: no attempt is made until it is back.
 fn offline(ctx: &Ctx, recipient: &str) -> OpResult<bool> {
     let address = agents::by_id(ctx.db, recipient)?.and_then(|a| a.address);
-    let Some(a) = address.filter(|a| matches!(a.kind, Kind::Claude | Kind::Mailbox)) else {
+    let Some(a) =
+        address.filter(|a| matches!(a.kind, Kind::Claude | Kind::Antigravity | Kind::Mailbox))
+    else {
         return Ok(false);
     };
     let live =

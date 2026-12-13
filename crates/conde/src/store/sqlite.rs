@@ -61,7 +61,7 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     (
         "agents",
         "actor_kind",
-        "TEXT CHECK (actor_kind IN ('claude', 'codex', 'human', 'service'))",
+        "TEXT CHECK (actor_kind IN ('claude', 'codex', 'antigravity', 'human', 'service'))",
     ),
     ("publications", "kind", "TEXT"),
 ];
@@ -300,14 +300,17 @@ fn rebuild_agents(conn: &Connection) -> rusqlite::Result<()> {
         [],
         |r| r.get(0),
     )?;
-    if current.contains("'mailbox'") {
+    // the whole CHECK: an added actor_kind column names the newer kinds too
+    const KINDS: &str = "address_kind IN ('claude', 'codex', 'antigravity', 'human', 'mailbox')";
+    debug_assert!(SCHEMA.contains(KINDS));
+    if current.contains(KINDS) {
         return Ok(());
     }
     const START: &str = "CREATE TABLE IF NOT EXISTS agents(";
     let at = SCHEMA.find(START).expect("the schema defines agents");
     let len = SCHEMA[at..].find(");").expect("the agents definition ends") + 2;
     let create = SCHEMA[at..at + len].replacen(START, "CREATE TABLE agents_rebuilt(", 1);
-    const COLUMNS: &str = "agent_id, owner_id, name_lower, display, address_kind, address_target, host_id, binding_version, pinned_address";
+    const COLUMNS: &str = "agent_id, owner_id, name_lower, display, address_kind, address_target, host_id, binding_version, pinned_address, retired_at, actor_kind";
     conn.pragma_update(None, "foreign_keys", "OFF")?;
     let rebuilt = (|| {
         conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -319,7 +322,14 @@ fn rebuild_agents(conn: &Connection) -> rusqlite::Result<()> {
                  ALTER TABLE agents_rebuilt RENAME TO agents;
                  CREATE INDEX IF NOT EXISTS agents_by_address ON agents(address_kind, address_target, host_id);"
             ))?;
-            let broken = conn.prepare("PRAGMA foreign_key_check")?.exists([])?;
+            // only the tables that refer to agents: a board's attempts can be millions
+            let broken = conn
+                .prepare(
+                    "SELECT 1 FROM (SELECT DISTINCT m.name FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                                    WHERE m.type = 'table' AND (f.\"table\" = 'agents' OR m.name = 'agents')) r,
+                                   pragma_foreign_key_check(r.name)",
+                )?
+                .exists([])?;
             if broken {
                 return Err(rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
@@ -1745,7 +1755,7 @@ impl Tx for SqliteTx<'_> {
             "SELECT n.notification_id, n.message_id, n.recipient_agent_id, n.kind
              FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
              WHERE n.status = 'pending' AND n.next_attempt_at <= ?1 AND a.host_id = ?2
-               AND (a.address_kind NOT IN ('claude', 'mailbox')
+               AND (a.address_kind NOT IN ('claude', 'antigravity', 'mailbox')
                     OR EXISTS (SELECT 1 FROM endpoints e
                                WHERE e.host_id = a.host_id AND e.kind = a.address_kind AND e.target = a.address_target))
              ORDER BY n.next_attempt_at, n.rowid LIMIT ?3",
@@ -2032,7 +2042,7 @@ impl Tx for SqliteTx<'_> {
         self.rows(
             "SELECT t.attempt_id FROM attempts t JOIN notifications n ON n.notification_id = t.notification_id
              JOIN agents a ON a.agent_id = n.recipient_agent_id
-             WHERE t.bridge_instance = ?1 AND t.status = 'held' AND a.address_kind IN ('claude', 'mailbox')
+             WHERE t.bridge_instance = ?1 AND t.status = 'held' AND a.address_kind IN ('claude', 'antigravity', 'mailbox')
                AND a.host_id = ?2 AND n.status IN ('pending', 'dispatching', 'notified', 'held')
                AND NOT EXISTS (SELECT 1 FROM endpoints e
                                WHERE e.host_id = a.host_id AND e.kind = a.address_kind AND e.target = a.address_target)
@@ -2706,9 +2716,9 @@ impl Tx for SqliteTx<'_> {
                     COUNT(DISTINCT CASE WHEN n.status IN ('pending', 'dispatching') AND m.created_at < ?2
                           AND a.address_kind <> 'human'
                           THEN n.notification_id END),
-                    MAX(CASE WHEN t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind = 'codex')
+                    MAX(CASE WHEN t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind IN ('codex', 'antigravity'))
                         THEN t.settled_at END),
-                    SUM(CASE WHEN t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind = 'codex')
+                    SUM(CASE WHEN t.status = 'delivered' OR (t.status = 'accepted' AND a.address_kind IN ('codex', 'antigravity'))
                         THEN 1 ELSE 0 END) > 0
              FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
              JOIN messages m ON m.message_id = n.message_id

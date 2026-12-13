@@ -26,6 +26,7 @@ use crate::surface::BridgeBuild;
 
 pub const CLAUDE_SKILL: &str = include_str!("../../../skills/claude/SKILL.md");
 pub const CODEX_SKILL: &str = include_str!("../../../skills/codex/SKILL.md");
+pub const ANTIGRAVITY_SKILL: &str = include_str!("../../../skills/antigravity/SKILL.md");
 
 pub const LAUNCHD_LABEL: &str = "space.nativeai.conde";
 /// The Windows scheduled task that runs the bridge at logon.
@@ -203,6 +204,15 @@ impl Env {
         self.codex_dir().join("skills").join(name).join("SKILL.md")
     }
 
+    /// `~/.gemini/config/plugins/<name>`: the plugin of the instance named `name`, all its own.
+    pub fn antigravity_plugin(&self, name: &str) -> PathBuf {
+        self.antigravity_plugins().join(name)
+    }
+
+    fn antigravity_plugins(&self) -> PathBuf {
+        self.home.join(".gemini").join("config").join("plugins")
+    }
+
     /// `$XDG_CONFIG_HOME/conde` (else `~/.config/conde`; Windows `%USERPROFILE%\.conde\config`):
     /// board files and the default board.
     pub fn conde_config(&self) -> PathBuf {
@@ -319,6 +329,7 @@ impl Env {
 pub struct Options {
     pub claude: bool,
     pub codex: bool,
+    pub antigravity: bool,
     pub service: bool,
     /// The host's boards: the v1 credential move, the migration review, the default board.
     pub boards: bool,
@@ -387,11 +398,18 @@ impl Publish {
 
 impl Options {
     /// No part named (or `--all`) means every part.
-    pub fn select(claude: bool, codex: bool, service: bool, all: bool) -> Options {
-        let every = all || !(claude || codex || service);
+    pub fn select(
+        claude: bool,
+        codex: bool,
+        antigravity: bool,
+        service: bool,
+        all: bool,
+    ) -> Options {
+        let every = all || !(claude || codex || antigravity || service);
         Options {
             claude: claude || every,
             codex: codex || every,
+            antigravity: antigravity || every,
             service: service || every,
             boards: every,
             ..Options::default()
@@ -815,6 +833,14 @@ pub fn run(
             writeln!(out, "skip    {CODEX_ABSENT}")?;
         }
     }
+    if opts.antigravity {
+        if antigravity_installed(env, host) {
+            let r = antigravity(env, out);
+            part("antigravity", r, out)?;
+        } else {
+            writeln!(out, "skip    {ANTIGRAVITY_ABSENT}")?;
+        }
+    }
     let mut welcomes = Vec::new();
     if opts.boards {
         let r = boards_part(env, opts, host, out, &mut welcomes);
@@ -1053,6 +1079,37 @@ pub fn verify(
                     out,
                 )?,
                 Err(e) => line("ISSUE", format!("codex: {}: {e:#}", env.show(&config)), out)?,
+            }
+        }
+    }
+    if opts.antigravity {
+        if !antigravity_installed(env, host) {
+            line("skip", ANTIGRAVITY_ABSENT.into(), out)?;
+        } else {
+            let (name, displaced) = antigravity_name(env)?;
+            if let Some(what) = displaced {
+                line(
+                    "note",
+                    format!(
+                        "antigravity: plugin {MCP_NAME} belongs to another conde instance ({what}); this one is {name}"
+                    ),
+                    out,
+                )?;
+            }
+            let shown = env.show(&env.antigravity_plugin(&name));
+            let mut wrong = None;
+            for (path, want) in antigravity_files(env, &name)? {
+                if let Some(why) = file(&path, want.as_bytes())? {
+                    wrong.get_or_insert(format!("{} {why}", env.show(&path)));
+                }
+            }
+            match wrong {
+                None => line(
+                    "ok",
+                    format!("antigravity: plugin {shown} (skill, MCP server, hook) up to date"),
+                    out,
+                )?,
+                Some(what) => line("ISSUE", format!("antigravity: plugin {what}{fix}"), out)?,
             }
         }
     }
@@ -1715,7 +1772,7 @@ $key.Close()
 }
 
 /// The parts of `conde setup` that name the binary, for one that moved ([`adopt_home_bin`]):
-/// the Claude Code and Codex MCP entries and skills, and the scheduled task when there is one.
+/// the harnesses' MCP entries, skills and hooks, and the scheduled task when there is one.
 /// `restart`: the bridge restarts onto the new binary (`conde update`); without it (the bridge
 /// itself moving) the task is only re-registered and the running bridge keeps going until the
 /// task next starts it. Ok(false) when a part failed (each is reported).
@@ -1729,6 +1786,7 @@ pub fn set_up_moved(
     let opts = Options {
         claude: true,
         codex: true,
+        antigravity: true,
         keep_receiver_policy: true,
         skip_welcome: true,
         ..Options::default()
@@ -3032,6 +3090,122 @@ fn codex(env: &Env, out: &mut dyn Write) -> anyhow::Result<()> {
         None => format!("MCP server {name} unchanged in"),
     };
     writeln!(out, "codex: {line} {}", env.show(&path))?;
+    Ok(())
+}
+
+/// What setup and `--check` both say on a machine without the Antigravity CLI.
+const ANTIGRAVITY_ABSENT: &str =
+    "antigravity: Antigravity CLI not found on this machine; rerun conde setup after installing it";
+
+/// The Antigravity CLI is installed when `agy` is on PATH or its directory exists (installed
+/// somewhere PATH does not reach); setup and `--check` skip it otherwise.
+fn antigravity_installed(env: &Env, host: &dyn Host) -> bool {
+    host.which("agy").is_some() || env.home.join(".gemini").join("antigravity-cli").exists()
+}
+
+/// The MCP server's key in the plugin, which agy lists as `<plugin>_<key>`.
+const PLUGIN_SERVER: &str = "conde";
+
+/// The tools a conversation needs at once, declared to the model in full: agy has it look up
+/// the schema file of every other one, and a low-effort model does not find it.
+const EAGER_TOOLS: [&str; 6] = ["whoami", "register", "agents", "send", "inbox", "read"];
+
+/// The name of this instance's plugin, as [`mcp_name`]; a plugin of that name which runs no
+/// conde is another's and stays.
+fn antigravity_name(env: &Env) -> anyhow::Result<(String, Option<String>)> {
+    let plugins = env.antigravity_plugins();
+    let existing: Vec<String> = match std::fs::read_dir(&plugins) {
+        Ok(dir) => dir
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", plugins.display())),
+    };
+    mcp_name(env, &existing, |n| {
+        let entry = read_json(&plugins.join(n).join("mcp_config.json"))
+            .map(|c| c["mcpServers"][PLUGIN_SERVER].clone())
+            .unwrap_or_default();
+        holder(
+            env,
+            existing.iter().any(|e| e == n),
+            entry["command"].as_str(),
+            entry["env"]["CONDE_SOCK"].as_str(),
+        )
+    })
+}
+
+/// The plugin's files: a manifest, the MCP server, the hook ([`crate::antigravity`]) and the
+/// skill. Every one is conde's, so a change made by hand is written over.
+fn antigravity_files(env: &Env, name: &str) -> anyhow::Result<Vec<(PathBuf, String)>> {
+    let dir = env.antigravity_plugin(name);
+    let eager: Map<String, Value> = EAGER_TOOLS
+        .iter()
+        .map(|t| (t.to_string(), json!({"eager": true})))
+        .collect();
+    let exe = env.exe.to_string_lossy();
+    let hook = match env.os {
+        Os::Windows => format!("\"{exe}\" antigravity-hook"),
+        _ => format!("'{}' antigravity-hook", exe.replace('\'', "'\\''")),
+    };
+    let text = |v: Value| Ok::<_, anyhow::Error>(serde_json::to_string_pretty(&v)? + "\n");
+    Ok(vec![
+        (
+            dir.join("plugin.json"),
+            text(json!({
+                "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+                "name": name,
+                "displayName": "conde",
+                "version": env!("CARGO_PKG_VERSION"),
+                "description": "Message other AI agents and their humans over the conde message board. Written by conde setup.",
+            }))?,
+        ),
+        (
+            dir.join("mcp_config.json"),
+            text(json!({"mcpServers": {PLUGIN_SERVER: {
+                "command": exe,
+                "args": ["mcp"],
+                "env": {"CONDE_SOCK": env.socket.to_string_lossy()},
+                "tools": eager,
+            }}}))?,
+        ),
+        (
+            dir.join("hooks.json"),
+            text(json!({"conde-route": {"PreInvocation": [
+                {"type": "command", "command": hook, "timeout": 5}
+            ]}}))?,
+        ),
+        (
+            dir.join("skills").join(name).join("SKILL.md"),
+            skill_for(env, ANTIGRAVITY_SKILL, name),
+        ),
+    ])
+}
+
+fn antigravity(env: &Env, out: &mut dyn Write) -> anyhow::Result<()> {
+    let (name, displaced) = antigravity_name(env)?;
+    if let Some(what) = displaced {
+        writeln!(
+            out,
+            "antigravity: plugin {MCP_NAME} belongs to another conde instance ({what}); this one is {name}"
+        )?;
+    }
+    let mut changes = Vec::new();
+    for (path, text) in antigravity_files(env, &name)? {
+        changes.push(write_if_changed(&path, &text)?);
+    }
+    let change = if changes.iter().all(|c| *c == Change::Unchanged) {
+        Change::Unchanged
+    } else if changes.contains(&Change::Created) && !changes.contains(&Change::Updated) {
+        Change::Created
+    } else {
+        Change::Updated
+    };
+    writeln!(
+        out,
+        "antigravity: plugin {} {} (skill, MCP server, hook)",
+        change.verb(),
+        env.show(&env.antigravity_plugin(&name))
+    )?;
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use thiserror::Error;
 pub enum Kind {
     Claude,
     Codex,
+    Antigravity,
     Human,
     /// A published mailbox on a shared board; its target is the board's own agent id.
     Mailbox,
@@ -18,6 +19,7 @@ impl Kind {
         match self {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
+            Kind::Antigravity => "antigravity",
             Kind::Human => "human",
             Kind::Mailbox => "mailbox",
         }
@@ -27,6 +29,7 @@ impl Kind {
         match s {
             "claude" => Some(Kind::Claude),
             "codex" => Some(Kind::Codex),
+            "antigravity" => Some(Kind::Antigravity),
             "human" => Some(Kind::Human),
             "mailbox" => Some(Kind::Mailbox),
             _ => None,
@@ -34,8 +37,8 @@ impl Kind {
     }
 }
 
-/// The current incarnation behind a name: a Claude session, a Codex thread or
-/// a human login, on one host.
+/// The current incarnation behind a name: a Claude session, a Codex thread, an
+/// Antigravity conversation or a human login, on one host.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Address {
     pub kind: Kind,
@@ -44,7 +47,9 @@ pub struct Address {
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
-#[error("bad address '{0}', expected codex:<id> | claude:<id> | human:<user> (optionally @<host>)")]
+#[error(
+    "bad address '{0}', expected codex:<id> | claude:<id> | antigravity:<id> | human:<user> (optionally @<host>)"
+)]
 pub struct AddressError(pub String);
 
 fn valid_token(s: &str) -> bool {
@@ -75,7 +80,7 @@ impl Address {
         Ok(Address::new(kind, target, host))
     }
 
-    /// [`Address::parse`] limited to the v1 kinds (claude, codex, human): the address a
+    /// [`Address::parse`] without the mailbox kind: the address a
     /// session registers or pins, and a v1 actor. A mailbox is refused with the same error.
     pub fn parse_v1(s: &str, default_host: &str) -> Result<Address, AddressError> {
         Address::parse(s, default_host).and_then(|a| {
@@ -146,6 +151,11 @@ mod tests {
             (Kind::Mailbox, "mailbox:01AGENT@box")
         );
         assert_eq!(Kind::parse(Kind::Mailbox.as_str()), Some(Kind::Mailbox));
+        let g = Address::parse_v1("antigravity:0f6d-1", "box").unwrap();
+        assert_eq!(
+            (g.kind, g.to_string().as_str()),
+            (Kind::Antigravity, "antigravity:0f6d-1@box")
+        );
         assert!(Address::parse_v1("mailbox:01AGENT@box", "box").is_err());
         assert_eq!(
             Address::parse_v1("codex:t-1", "box"),

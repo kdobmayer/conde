@@ -1,6 +1,7 @@
 //! The `conde` command line: derives the caller's address, talks to the
 //! daemon over the unix socket, renders results.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,8 +11,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
+use crate::antigravity::Sessions;
 use crate::client::Client;
-use crate::identity::{IdentityError, Markers, derive_address, harness_ancestor};
+use crate::identity::{IdentityError, Markers, antigravity_pid, derive_address, harness_ancestor};
 use crate::protocol::v2::{LOCAL_BOARD, op};
 use crate::protocol::{ErrorCode, MAX_ATTACHMENT, Request};
 use crate::surface::{self, Surface};
@@ -19,7 +21,7 @@ use crate::util::new_ulid;
 use crate::{admin, boards, daemon, paths};
 
 #[derive(Parser)]
-#[command(name = "conde", version = crate::VERSION, about = "Message board for AI agents (Claude Code sessions, Codex threads) and their humans")]
+#[command(name = "conde", version = crate::VERSION, about = "Message board for AI agents (Claude Code sessions, Codex threads, Antigravity conversations) and their humans")]
 struct Cli {
     /// Act as this registered name (the human only, local socket only).
     #[arg(long = "from", global = true, hide = true)]
@@ -322,10 +324,14 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HistoryCmd,
     },
-    /// MCP server for this session's agent on stdin/stdout (Claude Code and Codex spawn it).
+    /// MCP server for this session's agent on stdin/stdout (Claude Code, Codex and Antigravity
+    /// spawn it).
     Mcp,
+    /// Run by Antigravity before each model call, with its input on stdin.
+    #[command(hide = true)]
+    AntigravityHook,
     /// Set up this machine: the bridge service with the local board, the conde skill and MCP
-    /// server for Claude Code and Codex, and the host's boards (the default board, the review
+    /// server for Claude Code, Codex and the Antigravity CLI, and the host's boards (the default board, the review
     /// of an enrolled host's names). No part named means all. Safe to run again.
     Setup {
         /// Only the Claude Code part.
@@ -334,6 +340,9 @@ enum Cmd {
         /// Only the Codex part.
         #[arg(long)]
         codex: bool,
+        /// Only the Antigravity CLI part.
+        #[arg(long)]
+        antigravity: bool,
         /// Only the bridge service.
         #[arg(long)]
         service: bool,
@@ -848,9 +857,17 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
             crate::mcp::run(paths::socket_path())?;
             return Ok(0);
         }
+        Cmd::AntigravityHook => {
+            let mut input = String::new();
+            std::io::stdin().read_to_string(&mut input)?;
+            let out = Sessions::from_env().hook(&input, antigravity_pid);
+            println!("{out}");
+            return Ok(0);
+        }
         Cmd::Setup {
             claude,
             codex,
+            antigravity,
             service,
             all,
             keep_receiver_policy,
@@ -867,7 +884,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
                 keep_receiver_policy,
                 default_board,
                 publish: publish.choice(),
-                ..crate::setup::Options::select(claude, codex, service, all)
+                ..crate::setup::Options::select(claude, codex, antigravity, service, all)
             };
             return setup(opts, check);
         }
@@ -1077,9 +1094,18 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     let flag = cli.board.clone();
     let check_ref =
         |r: &str| surface::check_ref(Surface::Cli, flag.as_deref(), r).map_err(|e| anyhow!(e));
+    let actor = derive_address(&Markers::from_env(), harness_ancestor);
+    if let Some(conversation) = actor
+        .as_ref()
+        .ok()
+        .and_then(|a| a.strip_prefix("antigravity:"))
+        && let Err(e) = Sessions::from_env().record(conversation)
+    {
+        eprintln!("conde: {e}");
+    }
     let mut session = Session {
         client: Client::connect(&paths::socket_path())?,
-        actor: derive_address(&Markers::from_env(), harness_ancestor),
+        actor,
         from: cli.from,
         board: cli.board.clone(),
         probed: false,
@@ -1096,7 +1122,11 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         | Cmd::History { .. } => {
             unreachable!()
         }
-        Cmd::Import { .. } | Cmd::Mcp | Cmd::Setup { .. } | Cmd::Update { .. } => unreachable!(),
+        Cmd::Import { .. }
+        | Cmd::Mcp
+        | Cmd::AntigravityHook
+        | Cmd::Setup { .. }
+        | Cmd::Update { .. } => unreachable!(),
         Cmd::Send {
             to,
             text,

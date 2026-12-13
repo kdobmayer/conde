@@ -1,5 +1,5 @@
 //! The real binary: `conde daemon` on a temp socket and board, driven by the
-//! CLI under fake harness parents (a process named `codex` / `claude`).
+//! CLI under fake harness parents (a process named `codex`, `claude` or `agy`).
 
 mod os;
 
@@ -19,7 +19,7 @@ impl Daemon {
     fn root() -> PathBuf {
         let root =
             Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("e2e-{}", conde::util::new_ulid()));
-        for harness in ["codex", "claude"] {
+        for harness in ["codex", "claude", "agy"] {
             os::harness(&root.join("bin"), harness);
         }
         root
@@ -362,4 +362,208 @@ fn second_daemon_refuses_a_live_socket_and_once_runs_a_pass() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(fresh.root.join("data/conde.db").exists());
+}
+
+/// An Antigravity conversation: agy's lock held on it while open, and a stand-in for
+/// `agy agentapi` that notes the conversation, the token it was given and the text.
+#[cfg(unix)]
+struct Conversation<'d> {
+    d: &'d Daemon,
+    id: &'static str,
+    token: &'static str,
+    server: std::net::TcpListener,
+    _open: std::fs::File,
+}
+
+#[cfg(unix)]
+impl<'d> Conversation<'d> {
+    fn open(d: &'d Daemon, id: &'static str, token: &'static str) -> Conversation<'d> {
+        let exe = d.root.join("bin/agentapi");
+        if !exe.exists() {
+            // by another process: a file this one had open for writing may still be busy in a
+            // child another test forks
+            let script = format!(
+                "#!/bin/sh\n[ \"$1 $2\" = 'agentapi send-message' ] || exit 2\n\
+                 printf '%s %s %s\\n' \"$3\" \"$ANTIGRAVITY_CSRF_TOKEN\" \"$4\" >> '{}'\n",
+                d.root.join("delivered").display()
+            );
+            let made = Command::new("sh")
+                .args(["-c", "printf %s \"$1\" > \"$0\" && chmod 755 \"$0\""])
+                .arg(&exe)
+                .arg(script)
+                .status()
+                .unwrap();
+            assert!(made.success());
+        }
+        let presence = d.root.join(".gemini/antigravity-cli/presence");
+        std::fs::create_dir_all(&presence).unwrap();
+        let lock = std::fs::File::create(presence.join(format!("{id}.lock"))).unwrap();
+        lock.lock().unwrap();
+        Conversation {
+            d,
+            id,
+            token,
+            server: std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+            _open: lock,
+        }
+    }
+
+    /// conde in the conversation's shell, which also inherited a Claude session's marker.
+    fn ok(&self, args: &[&str]) -> String {
+        let address = self.server.local_addr().unwrap().to_string();
+        let exe = self.d.root.join("bin/agentapi");
+        self.d.ok(
+            Some("agy"),
+            &[
+                ("CLAUDE_CODE_SESSION_ID", "inherited-noise"),
+                ("ANTIGRAVITY_CONVERSATION_ID", self.id),
+                ("ANTIGRAVITY_ROOT_CONVERSATION_ID", self.id),
+                ("ANTIGRAVITY_LS_ADDRESS", &address),
+                ("ANTIGRAVITY_CSRF_TOKEN", self.token),
+                ("ANTIGRAVITY_AGENTAPI_EXE", exe.to_str().unwrap()),
+            ],
+            args,
+        )
+    }
+
+    /// A conde process that agy starts itself, which is told nothing but `input`.
+    fn spawned(&self, arg: &str, input: serde_json::Value) -> String {
+        let mut cmd = os::under(&os::harness_file(&self.d.root.join("bin"), "agy"), BIN);
+        let mut child = self
+            .d
+            .base(&mut cmd)
+            .arg(arg)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "conde {arg}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn hook(&self) -> String {
+        let input = serde_json::json!({"conversationId": self.id, "rootConversationId": self.id});
+        self.spawned("antigravity-hook", input)
+    }
+}
+
+#[cfg(unix)]
+impl Daemon {
+    /// Waits for a line `agy agentapi` took.
+    fn wait_delivered(&self, start: &str, id: &str) {
+        // longer than the 30 s delay of an attempt that failed while the conversation was closed
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let seen = || std::fs::read_to_string(self.root.join("delivered")).unwrap_or_default();
+        while !seen()
+            .lines()
+            .any(|l| l.starts_with(start) && l.contains(id))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "never delivered {id} to {start:?}:\n{}\n{}",
+                seen(),
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn send(&self, text: &str) -> String {
+        let out = self.ok(Some("codex"), ALICE, &["send", "google-helper", text]);
+        out.split(' ').nth(1).expect(&out).to_string()
+    }
+
+    /// Waits until `conde sent` shows `state` for the message.
+    fn wait_sent(&self, id: &str, state: &str) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let out = self.ok(Some("codex"), ALICE, &["sent"]);
+            if out.lines().any(|l| l.contains(id) && l.contains(state)) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{id} never {state:?}:\n{out}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_conversation_is_reached_while_open_and_again_after_a_resume() {
+    let d = Daemon::start();
+    d.ok(Some("codex"), ALICE, &["register", "alice"]);
+    let c1 = Conversation::open(&d, "c-1", "tok-first");
+    assert_eq!(c1.hook(), "{}\n", "a conversation that does not use conde");
+    assert_eq!(
+        c1.ok(&["register", "google-helper"]),
+        "registered tester/google-helper on the local board (antigravity:c-1@testhost)\n"
+    );
+    assert!(os::owner_only(&d.root.join("data/antigravity/c-1.json")));
+    let doctor = c1.ok(&["doctor"]);
+    assert!(
+        doctor.contains("ok      antigravity: this conversation c-1 is open"),
+        "{doctor}"
+    );
+    let first = d.send("while open");
+    d.wait_delivered("c-1 tok-first conde: new message ", &first);
+    d.wait_sent(&first, "delivery: notified");
+
+    // agy ended: nothing reaches agentapi, and the sender sees the message wait
+    drop(c1);
+    std::thread::sleep(Duration::from_millis(500));
+    let waiting = d.send("while closed");
+    d.wait_sent(&waiting, "waiting (recipient offline)");
+
+    // resumed: the same conversation, another address and token. The hook has the agent say the
+    // new ones, and what waited arrives.
+    let c1 = Conversation::open(&d, "c-1", "tok-second");
+    let asked = c1.hook();
+    assert!(asked.contains("`conde whoami`"), "{asked}");
+    assert_eq!(c1.hook(), "{}\n", "asked once, not at every model call");
+    c1.ok(&["whoami"]);
+    d.wait_delivered("c-1 tok-second ", &waiting);
+
+    // /clear: the name moves to the new conversation, and the old one gets nothing more
+    drop(c1);
+    let c2 = Conversation::open(&d, "c-2", "tok-second");
+    c2.ok(&["register", "google-helper"]);
+    let last = d.send("after clear");
+    d.wait_delivered("c-2 tok-second ", &last);
+
+    // the tokens are in the route files only
+    for text in [d.log(), doctor] {
+        assert!(!text.contains("tok-"), "{text}");
+    }
+    for file in ["conde.db", "conde.db-wal"] {
+        let bytes = std::fs::read(d.root.join("data").join(file)).unwrap_or_default();
+        assert!(!bytes.windows(4).any(|w| w == b"tok-"), "{file}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_antigravity_conversation_registered_over_mcp_is_asked_for_its_route() {
+    let d = Daemon::start();
+    d.ok(Some("codex"), ALICE, &["register", "alice"]);
+    let c = Conversation::open(&d, "c-mcp", "tok-mcp");
+    let reply = c.spawned(
+        "mcp",
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "register",
+            "arguments": {"name": "google-helper"},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+                "antigravity.google/conversation_id": "c-mcp",
+                "antigravity.google/root_conversation_id": "c-mcp",
+            },
+        }}),
+    );
+    assert!(reply.contains("(antigravity:c-mcp@testhost)"), "{reply}");
+    let id = d.send("before the route is known");
+    assert!(c.hook().contains("`conde whoami`"));
+    c.ok(&["whoami"]);
+    d.wait_delivered("c-mcp tok-mcp ", &id);
 }

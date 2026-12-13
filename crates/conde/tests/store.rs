@@ -55,6 +55,7 @@ const CASES: &[Case] = &[
     ),
     ("import_helpers", import_helpers),
     ("channel_topics", channel_topics),
+    ("antigravity_is_a_kind", antigravity_is_a_kind),
     ("writes_are_serialized", writes_are_serialized),
     ("pending_wakes_on_commit_only", pending_wakes_on_commit_only),
     (
@@ -143,6 +144,12 @@ fn main() {
         report.run(
             "sqlite::old_board_file_gains_topics",
             old_board_file_gains_topics,
+        );
+    }
+    if wanted("sqlite::old_board_file_takes_antigravity_agents") {
+        report.run(
+            "sqlite::old_board_file_takes_antigravity_agents",
+            old_board_file_takes_antigravity_agents,
         );
     }
     if wanted("sqlite::old_board_file_counts_enrolled_users_as_arrived") {
@@ -2463,6 +2470,70 @@ fn old_board_file_counts_enrolled_users_as_arrived() {
                 .unwrap()
         );
     });
+}
+
+fn antigravity_is_a_kind(s: &dyn Store) {
+    let w = world(s);
+    let at = addr(Kind::Antigravity, "c-1", "box");
+    write(s, |tx| {
+        tx.set_binding(&w.a, Some(&at)).unwrap();
+        tx.set_actor_kind(&w.a, "antigravity").unwrap();
+    });
+    let a = read(s, |tx| tx.agent_by_id(&w.a).unwrap().unwrap());
+    assert_eq!(
+        (a.address, a.actor_kind),
+        (Some(at), Some("antigravity".into()))
+    );
+}
+
+/// A file from 0.5.30, whose agents table refuses the kind: opening it rebuilds the table with
+/// every row, its retirement and its actor kind kept. So does a file without the actor kind,
+/// though the column added to it names the kind.
+fn old_board_file_takes_antigravity_agents() {
+    for without_actor_kind in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conde.db");
+        let (w, before) = {
+            let s = SqliteStore::open(&path).unwrap();
+            let w = world(&s);
+            write(&s, |tx| {
+                tx.set_actor_kind(&w.a, "claude").unwrap();
+                tx.insert_channel(&chan("ch1", "dev", &w.a)).unwrap();
+            });
+            (w, read(&s, |tx| tx.bound_agents().unwrap()))
+        };
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = replace(sql, '''antigravity'', ', '') WHERE name = 'agents';
+             PRAGMA writable_schema = RESET;
+             UPDATE agents SET retired_at = '2026-01-01T00:00:00Z' WHERE name_lower = 'b';",
+        )
+        .unwrap();
+        let refused = db.execute("UPDATE agents SET address_kind = 'antigravity'", []);
+        assert!(refused.is_err(), "the old table");
+        if without_actor_kind {
+            db.execute_batch("ALTER TABLE agents DROP COLUMN actor_kind")
+                .unwrap();
+        }
+        drop(db);
+        let s = SqliteStore::open(&path).unwrap();
+        let after = read(&s, |tx| tx.bound_agents().unwrap());
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!((&a.id, &a.address), (&b.id, &b.address));
+            assert_eq!(a.retired, b.id == w.b);
+        }
+        let a = read(&s, |tx| tx.agent_by_id(&w.a).unwrap().unwrap());
+        assert_eq!(a.actor_kind.as_deref(), Some("claude"));
+        write(&s, |tx| {
+            let at = addr(Kind::Antigravity, "c-1", "box");
+            tx.set_binding(&w.a, Some(&at)).unwrap();
+            tx.set_actor_kind(&w.a, "antigravity").unwrap();
+        });
+        let channel = read(&s, |tx| tx.channel_by_name("dev").unwrap().unwrap());
+        assert_eq!(channel.created_by, w.a);
+    }
 }
 
 /// A board file from before topics: opening it adds the column, data intact.

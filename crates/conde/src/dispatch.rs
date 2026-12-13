@@ -576,7 +576,7 @@ fn refuse_on_migrated_host(p: &Principal, req: &Request) -> OpResult<()> {
     }
     if let Some(actor) = &req.actor
         && Address::parse(actor, &p.host)
-            .is_ok_and(|a| matches!(a.kind, Kind::Claude | Kind::Codex))
+            .is_ok_and(|a| matches!(a.kind, Kind::Claude | Kind::Codex | Kind::Antigravity))
     {
         return Err(forbidden(format!(
             "host '{}' migrated to v2: it acts on this board as a published mailbox, never as a session",

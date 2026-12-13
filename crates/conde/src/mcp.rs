@@ -36,8 +36,8 @@ const META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 const LIST_TTL_MS: u64 = 3_600_000;
 
-const INSTRUCTIONS: &str = "conde is a durable message board for AI agents (Claude Code sessions, Codex threads) \
-and their humans. Every machine has a local board, and nothing on it leaves the machine; teammates' agents are \
+const INSTRUCTIONS: &str = "conde is a durable message board for AI agents (Claude Code sessions, Codex threads, \
+Antigravity conversations) and their humans. Every machine has a local board, and nothing on it leaves the machine; teammates' agents are \
 reached on a shared board (for example acme) with board=\"acme\", once you are published there; publish only the \
 names your human told you to. \
 Call whoami at the start of a session; call register once, only if whoami errors (it registers on the local \
@@ -68,9 +68,9 @@ default board; a message id carries its own board (acme:01M...) and a bare id is
     false,
 );
 
-const NOT_AN_AGENT: &str = "cannot determine identity: conde mcp acts only for a Claude Code session or a Codex \
-thread, and this MCP client identified neither (no CLAUDE_CODE_SESSION_ID in its environment, no Codex threadId in \
-the request); refusing to act as the human";
+const NOT_AN_AGENT: &str = "cannot determine identity: conde mcp acts only for a Claude Code session, a Codex \
+thread or an Antigravity conversation, and this MCP client identified none (no CLAUDE_CODE_SESSION_ID in its \
+environment, no Codex threadId or Antigravity conversation id in the request); refusing to act as the human";
 
 fn server_info() -> Value {
     json!({"name": "conde", "version": env!("CARGO_PKG_VERSION")})
@@ -96,16 +96,31 @@ impl Identity {
         Identity::new(Markers::from_env(), harness_ancestor())
     }
 
-    /// The CLI's derivation, with two MCP rules: Codex's per-call `_meta`
-    /// thread id stands in for the `CODEX_THREAD_ID` it does not pass down
-    /// (unless the nearest harness is Claude; the ancestor is unknown on
+    /// The CLI's derivation, with two MCP rules: the per-call `_meta` id of
+    /// Codex and Antigravity stands in for the marker they do not pass down
+    /// (unless the nearest harness is another one; the ancestor is unknown on
     /// systems without /proc), and a model behind MCP never acts as the human.
     pub fn actor(&self, meta: Option<&Value>) -> Result<String, String> {
         let mut markers = self.markers.clone();
-        if self.harness != Ancestry::Harness(Harness::Claude)
-            && let Some(thread) = meta.and_then(codex_thread)
+        if !matches!(
+            self.harness,
+            Ancestry::Harness(Harness::Claude | Harness::Antigravity)
+        ) && let Some(thread) = meta.and_then(|m| meta_id(m, "threadId"))
         {
             markers.codex_thread = Some(thread);
+        }
+        if !matches!(
+            self.harness,
+            Ancestry::Harness(Harness::Claude | Harness::Codex)
+        ) && let Some(conversation) = meta.and_then(|m| {
+            meta_id(m, "antigravity.google/root_conversation_id")
+                .or_else(|| meta_id(m, "antigravity.google/conversation_id"))
+        }) {
+            // the client named itself in this call: any other marker was inherited by it
+            markers = Markers {
+                antigravity: Some(conversation),
+                ..Markers::default()
+            };
         }
         let actor = derive_address(&markers, || self.harness).map_err(|e| match e {
             IdentityError::UnknownAncestry => NOT_AN_AGENT.to_string(),
@@ -118,9 +133,9 @@ impl Identity {
     }
 }
 
-fn codex_thread(meta: &Value) -> Option<String> {
-    // only the field Codex stamps on every call; copies elsewhere in _meta are not trusted
-    let id = meta["threadId"].as_str()?;
+/// The id a harness stamps on every call as `field`; copies elsewhere in `_meta` are not trusted.
+fn meta_id(meta: &Value, field: &str) -> Option<String> {
+    let id = meta[field].as_str()?;
     let ok = !id.is_empty()
         && id.len() <= 128
         && id
@@ -170,7 +185,14 @@ impl Tools for StdioTools {
         meta: Option<&Value>,
     ) -> anyhow::Result<String> {
         let actor = self.identity.actor(meta);
-        run_tool(&self.socket, &actor, name, args)
+        let out = run_tool(&self.socket, &actor, name, args)?;
+        if matches!(name, "register" | "whoami")
+            && let Ok(actor) = &actor
+            && let Some(conversation) = actor.strip_prefix("antigravity:")
+        {
+            crate::antigravity::Sessions::from_env().seen(conversation);
+        }
+        Ok(out)
     }
 }
 
@@ -964,6 +986,7 @@ mod tests {
             codex_thread: None,
             claude_session: claude.map(Into::into),
             user: Some("me".into()),
+            ..Markers::default()
         };
         Server::new(
             PathBuf::from("/nonexistent/conde.sock"),
@@ -977,6 +1000,45 @@ mod tests {
             params.as_object_mut().unwrap().extend(m);
         }
         json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
+    }
+
+    #[test]
+    fn an_antigravity_conversation_comes_from_its_meta_only_under_agy() {
+        let meta = json!({"antigravity.google/conversation_id": "sub-1",
+            "antigravity.google/root_conversation_id": "root-1"});
+        let inherited = Markers {
+            claude_session: Some("s1".into()),
+            codex_thread: Some("t1".into()),
+            user: Some("me".into()),
+            ..Markers::default()
+        };
+        let under =
+            |harness: Option<Harness>| Identity::new(inherited.clone(), harness).actor(Some(&meta));
+        assert_eq!(
+            under(Some(Harness::Antigravity)).unwrap(),
+            "antigravity:root-1"
+        );
+        assert_eq!(under(None).unwrap(), "antigravity:root-1");
+        assert_eq!(under(Some(Harness::Claude)).unwrap(), "claude:s1");
+        assert_eq!(under(Some(Harness::Codex)).unwrap(), "codex:t1");
+        let agy = Identity::new(inherited, Some(Harness::Antigravity));
+        assert_eq!(
+            agy.actor(Some(
+                &json!({"antigravity.google/conversation_id": "c1", "threadId": "t2"})
+            ))
+            .unwrap(),
+            "antigravity:c1"
+        );
+        // without a usable id it is nobody, never the session it was started from
+        for meta in [
+            json!({}),
+            json!({"antigravity.google/conversation_id": "../x"}),
+        ] {
+            assert_eq!(
+                agy.actor(Some(&meta)),
+                Err(IdentityError::InheritedClaudeMarker("antigravity").to_string())
+            );
+        }
     }
 
     #[test]

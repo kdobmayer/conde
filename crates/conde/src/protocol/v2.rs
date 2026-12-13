@@ -46,17 +46,57 @@ pub struct BoardInfo {
 
 /// `mailbox.publish` body: bind `<caller>/name` on the calling host.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PublishWire", into = "PublishWire")]
 pub struct PublishBody {
     pub name: String,
     /// Publish the caller's human name (address `human:<user>@<host>`).
-    #[serde(default, skip_serializing_if = "is_false")]
     pub human: bool,
     /// Take the name over from another host of the same owner.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub take: bool,
     /// What the name stands for, shown in the board's lists; None from an older daemon.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<PublishedKind>,
+}
+
+/// [`PublishBody`] on the wire. A board up to 0.5.30 refuses a publish whose `kind` it does not
+/// know but ignores a field it does not know, so a kind added since goes in `newer_kind`.
+#[derive(Clone, Serialize, Deserialize)]
+struct PublishWire {
+    name: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    human: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    take: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<PublishedKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    newer_kind: Option<PublishedKind>,
+}
+
+impl From<PublishBody> for PublishWire {
+    fn from(b: PublishBody) -> PublishWire {
+        let (newer_kind, kind) = match b.kind {
+            Some(PublishedKind::Antigravity) => (b.kind, None),
+            known => (None, known),
+        };
+        PublishWire {
+            name: b.name,
+            human: b.human,
+            take: b.take,
+            kind,
+            newer_kind,
+        }
+    }
+}
+
+impl From<PublishWire> for PublishBody {
+    fn from(w: PublishWire) -> PublishBody {
+        PublishBody {
+            name: w.name,
+            human: w.human,
+            take: w.take,
+            kind: w.newer_kind.or(w.kind),
+        }
+    }
 }
 
 /// The kind a publish may carry; `service` is never published (an admin sets it).
@@ -65,6 +105,7 @@ pub struct PublishBody {
 pub enum PublishedKind {
     Claude,
     Codex,
+    Antigravity,
     Human,
 }
 
@@ -73,6 +114,7 @@ impl PublishedKind {
         match self {
             PublishedKind::Claude => "claude",
             PublishedKind::Codex => "codex",
+            PublishedKind::Antigravity => "antigravity",
             PublishedKind::Human => "human",
         }
     }
@@ -81,6 +123,7 @@ impl PublishedKind {
         [
             PublishedKind::Claude,
             PublishedKind::Codex,
+            PublishedKind::Antigravity,
             PublishedKind::Human,
         ]
         .into_iter()

@@ -365,7 +365,8 @@ fn second_daemon_refuses_a_live_socket_and_once_runs_a_pass() {
 }
 
 /// An Antigravity conversation: agy's lock held on it while open, and a stand-in for
-/// `agy agentapi` that notes the conversation, the token it was given and the text.
+/// `agy agentapi` that takes only the open process's token and notes the conversation, that
+/// token and the text.
 #[cfg(unix)]
 struct Conversation<'d> {
     d: &'d Daemon,
@@ -384,7 +385,9 @@ impl<'d> Conversation<'d> {
             // child another test forks
             let script = format!(
                 "#!/bin/sh\n[ \"$1 $2\" = 'agentapi send-message' ] || exit 2\n\
+                 read -r now < '{}'\n[ \"$now\" = \"$ANTIGRAVITY_CSRF_TOKEN\" ] || exit 1\n\
                  printf '%s %s %s\\n' \"$3\" \"$ANTIGRAVITY_CSRF_TOKEN\" \"$4\" >> '{}'\n",
+                d.root.join("agy-token").display(),
                 d.root.join("delivered").display()
             );
             let made = Command::new("sh")
@@ -395,6 +398,7 @@ impl<'d> Conversation<'d> {
                 .unwrap();
             assert!(made.success());
         }
+        std::fs::write(d.root.join("agy-token"), format!("{token}\n")).unwrap();
         let presence = d.root.join(".gemini/antigravity-cli/presence");
         std::fs::create_dir_all(&presence).unwrap();
         let lock = std::fs::File::create(presence.join(format!("{id}.lock"))).unwrap();
@@ -453,8 +457,8 @@ impl<'d> Conversation<'d> {
 impl Daemon {
     /// Waits for a line `agy agentapi` took.
     fn wait_delivered(&self, start: &str, id: &str) {
-        // longer than the 30 s delay of an attempt that failed while the conversation was closed
-        let deadline = Instant::now() + Duration::from_secs(45);
+        // well below the 30 s delay after a failed attempt
+        let deadline = Instant::now() + Duration::from_secs(10);
         let seen = || std::fs::read_to_string(self.root.join("delivered")).unwrap_or_default();
         while !seen()
             .lines()
@@ -468,6 +472,17 @@ impl Daemon {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+
+    /// The status and reason of every failed attempt.
+    fn failed_attempts(&self) -> Vec<(String, Option<String>)> {
+        use conde::store::{Mode, Store, sqlite::SqliteStore};
+        let store = SqliteStore::open_read_only(&self.root.join("data/conde.db")).unwrap();
+        let all = store.begin(Mode::Read).unwrap().attempts().unwrap();
+        all.into_iter()
+            .filter(|a| a.status == "failed")
+            .map(|a| (a.status, a.reason))
+            .collect()
     }
 
     fn send(&self, text: &str) -> String {
@@ -516,14 +531,18 @@ fn an_antigravity_conversation_is_reached_while_open_and_again_after_a_resume() 
     let waiting = d.send("while closed");
     d.wait_sent(&waiting, "waiting (recipient offline)");
 
-    // resumed: the same conversation, another address and token. The hook has the agent say the
-    // new ones, and what waited arrives.
+    // resumed: the same conversation, another address and token. Nothing is tried at the old
+    // address; the hook has the agent say the new one, and what waited arrives at once.
     let c1 = Conversation::open(&d, "c-1", "tok-second");
+    std::thread::sleep(Duration::from_secs(1));
+    d.wait_sent(&waiting, "waiting (recipient offline)");
+    assert_eq!(d.failed_attempts(), []);
     let asked = c1.hook();
     assert!(asked.contains("`conde whoami`"), "{asked}");
     assert_eq!(c1.hook(), "{}\n", "asked once, not at every model call");
     c1.ok(&["whoami"]);
     d.wait_delivered("c-1 tok-second ", &waiting);
+    assert_eq!(d.failed_attempts(), []);
 
     // /clear: the name moves to the new conversation, and the old one gets nothing more
     drop(c1);

@@ -106,9 +106,14 @@ impl Sessions {
                 .is_ok_and(|f| matches!(f.try_lock_shared(), Err(TryLockError::WouldBlock)))
     }
 
-    /// Whether a notification can reach the conversation: it is open and has a route.
+    /// Whether a notification can reach the conversation: it is open and its route answers. After
+    /// a resume the file has the ended process's route until the agent says the new one.
     pub fn is_live(&self, conversation: &str) -> bool {
-        matches!(self.route(conversation), Some(Some(_))) && self.is_open(conversation)
+        self.is_open(conversation)
+            && self
+                .route(conversation)
+                .flatten()
+                .is_some_and(|r| r.answers())
     }
 
     /// Records the route of the shell this process runs in; Err says why it could not.
@@ -249,18 +254,18 @@ impl Sessions {
     }
 }
 
-/// Delivers into conversations. A route whose address no longer answers is remembered, so the
-/// conversation counts as gone until it gives another one.
+/// Delivers into conversations. A route that answered is remembered and not asked again until a
+/// delivery to it fails or the conversation is closed.
 pub struct Sender {
     sessions: Sessions,
-    dead: HashMap<String, Route>,
+    answered: HashMap<String, Route>,
 }
 
 impl Sender {
     pub fn new(sessions: Sessions) -> Sender {
         Sender {
             sessions,
-            dead: HashMap::new(),
+            answered: HashMap::new(),
         }
     }
 
@@ -268,13 +273,21 @@ impl Sender {
         &self.sessions
     }
 
-    pub fn is_live(&self, conversation: &str) -> bool {
-        self.sessions.is_open(conversation)
-            && self
-                .sessions
-                .route(conversation)
-                .flatten()
-                .is_some_and(|r| self.dead.get(conversation) != Some(&r))
+    /// [`Sessions::is_live`], for a caller that looks again and again.
+    pub fn is_live(&mut self, conversation: &str) -> bool {
+        let route = self.sessions.route(conversation).flatten();
+        let Some(route) = route.filter(|_| self.sessions.is_open(conversation)) else {
+            self.answered.remove(conversation);
+            return false;
+        };
+        if self.answered.get(conversation) == Some(&route) {
+            return true;
+        }
+        let answers = route.answers();
+        if answers {
+            self.answered.insert(conversation.to_string(), route);
+        }
+        answers
     }
 
     /// Hands `text` to the open conversation; Ok once agy took it and still had it open.
@@ -295,7 +308,7 @@ impl Sender {
             .env(TOKEN, &route.token);
         if let Err(why) = run(agy, SEND_TIMEOUT) {
             if !route.answers() {
-                self.dead.insert(conversation.to_string(), route);
+                self.answered.remove(conversation);
                 return Err(format!(
                     "Antigravity conversation {conversation} no longer answers where it said; it is asked again at \
                      its next turn"
@@ -306,7 +319,6 @@ impl Sender {
                 why.replace(&route.token, "<token>")
             ));
         }
-        self.dead.remove(conversation);
         // left while the message was on its way: it went to a turn nobody sees
         if !self.sessions.is_open(conversation) {
             return Err(format!(
@@ -506,6 +518,41 @@ mod tests {
         assert!(!sender.is_live("c1"), "nobody at that address");
         s.write("c1", Some(&fails(&agy, 2))).unwrap();
         assert!(sender.is_live("c1"));
+    }
+
+    /// After a resume the file still has the address of the ended process: the conversation is
+    /// not live there, before any delivery is tried.
+    #[test]
+    fn a_resumed_conversation_is_live_only_once_its_new_address_is_known() {
+        let mut agy = Agy::new();
+        let s = agy.sessions();
+        let mut sender = Sender::new(s.clone());
+        let held = agy.open("c1");
+        s.write("c1", Some(&agy.route(1))).unwrap();
+        assert!(sender.is_live("c1") && s.is_live("c1"));
+        drop(held);
+        assert!(!sender.is_live("c1") && !s.is_live("c1"), "closed");
+        agy.server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _held = agy.open("c1");
+        assert!(!sender.is_live("c1") && !s.is_live("c1"), "the old address");
+        s.write("c1", Some(&agy.route(2))).unwrap();
+        assert!(sender.is_live("c1") && s.is_live("c1"));
+    }
+
+    /// The address is asked once, not at every look: the daemon looks every second.
+    #[test]
+    fn an_address_that_answered_is_not_asked_again() {
+        let agy = Agy::new();
+        let s = agy.sessions();
+        let mut sender = Sender::new(s.clone());
+        let _held = agy.open("c1");
+        s.write("c1", Some(&agy.route(1))).unwrap();
+        for _ in 0..5 {
+            assert!(sender.is_live("c1"));
+        }
+        agy.server.set_nonblocking(true).unwrap();
+        assert!(agy.server.accept().is_ok());
+        assert!(agy.server.accept().is_err(), "one connection");
     }
 
     #[cfg(unix)]

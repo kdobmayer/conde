@@ -9,7 +9,7 @@ use crate::dispatch::{
     Ctx, OpResult, bad_request, conflict, forbidden, not_found, one_line, opt_str, str_param,
 };
 pub use crate::store::Channel;
-use crate::store::Tx;
+use crate::store::{Tx, topics};
 use crate::util::new_ulid;
 
 /// Longest channel topic, in characters.
@@ -180,6 +180,14 @@ pub fn notify(ctx: &Ctx, body: &Value) -> OpResult<Value> {
 pub fn leave(ctx: &Ctx, body: &Value) -> OpResult<Value> {
     let me = ctx.me()?;
     let channel = member_channel(ctx, &me, str_param(body, "channel")?)?;
+    // without the membership no read cursor says these are read
+    if ctx
+        .db
+        .settle_read_in_channel(&channel.id, &me.id, i64::MAX)?
+        > 0
+    {
+        ctx.db.announce(topics::DELIVERY);
+    }
     ctx.db.delete_membership(&channel.id, &me.id)?;
     Ok(json!({"channel": format!("#{}", channel.name)}))
 }

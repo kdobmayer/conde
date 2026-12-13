@@ -292,6 +292,35 @@ fn later_channel_read(b: Board, announce: bool) {
     );
 }
 
+/// Carol is mentioned, notified without a receipt, and leaves the channel: her bridge's restart
+/// re-sends nothing of it. A mention after the leave still reaches her. On the test store and on
+/// SQLite.
+#[test]
+fn leaving_a_channel_settles_its_mentions() {
+    for b in [setup(), sqlite_setup()] {
+        b.ok(ALICE, "channel.create", json!({"channel": "#dev"}));
+        b.ok(CAROL, "channel.join", json!({"channel": "#dev"}));
+        let before = b.send(ALICE, "#dev", "@carol look");
+        let mut old = b.bridge(FakeNotifier::default());
+        old.pass().unwrap();
+        assert_eq!(b.status_of(&before, "carol"), "notified");
+        b.ok(CAROL, "channel.leave", json!({"channel": "#dev"}));
+        drop(old);
+        let mut new = b.bridge(FakeNotifier::default());
+        new.pass().unwrap();
+        assert!(new.notifier().sent.is_empty(), "{:?}", new.notifier().sent);
+        assert_eq!(b.status_of(&before, "carol"), "read");
+
+        let after = b.send(ALICE, "#dev", "@carol one more");
+        new.pass().unwrap();
+        let sent = new.notifier().sent_to("claude:s-carol");
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains(&after), "{}", sent[0].1);
+        new.pass().unwrap();
+        assert_eq!(new.notifier().sent.len(), 1, "once");
+    }
+}
+
 /// The cursor settle is bounded both ways: a notification for a message above the cursor stays
 /// open, and one already terminal (delivered, denied) below it keeps its status. On the test
 /// store and on SQLite.

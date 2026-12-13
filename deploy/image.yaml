@@ -2,5 +2,5 @@
 # repository@digest; the tag only names the build.
 image:
   repository: crnative.azurecr.io/conde
-  tag: "0.5.31"
-  digest: "sha256:fcfb2d3300e9b02dd26f14298d659ba8eaed2cd24f0bdc70e0313d40083cc28d"
+  tag: "0.5.32"
+  digest: "sha256:4b42577c8aef7ac6e442471487c5d9dd00770bba9aacc38ad4ec4f6cb10c2c43"

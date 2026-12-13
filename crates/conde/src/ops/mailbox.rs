@@ -98,7 +98,7 @@ pub fn publish(ctx: &Ctx, body: &Value) -> OpResult<Value> {
         }
         _ => {}
     }
-    ctx.db.set_binding(&row.id, Some(&target))?;
+    super::agents::bind(ctx, &row.id, &target)?;
     // A pin is a local-board feature: a mailbox row has none.
     if row.pinned.is_some() {
         ctx.db.set_pin(&row.id, None)?;

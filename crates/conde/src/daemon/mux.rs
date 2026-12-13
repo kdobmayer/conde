@@ -22,6 +22,7 @@ use conde_remote::{
 use serde_json::{Value, json};
 
 use crate::address::{Address, Kind};
+use crate::bridge::live_endpoints;
 use crate::dispatch::{Dispatcher, Principal};
 use crate::notify::{Notifier, NotifyOutcome, ReceiptStatus};
 use crate::ops::agents::PUBLIC_AGENT;
@@ -214,6 +215,8 @@ struct State {
     failures: VecDeque<String>,
     /// Round-robin start.
     turn: usize,
+    /// The local board has new pending work: the delivery thread claims at once.
+    claim_now: bool,
 }
 
 /// One origin's counters, for `doctor`.
@@ -492,7 +495,20 @@ impl Mux {
 
     fn wait(&self, timeout: Duration) {
         let st = self.lock();
+        if st.claim_now {
+            return;
+        }
         let _ = self.wake.wait_timeout(st, timeout);
+    }
+
+    /// Asks the delivery thread to claim from the local board now, not at its next interval.
+    pub fn claim_soon(&self) {
+        self.lock().claim_now = true;
+        self.notify_all();
+    }
+
+    fn take_claim(&self) -> bool {
+        std::mem::take(&mut self.lock().claim_now)
     }
 }
 
@@ -697,6 +713,46 @@ impl Delivery {
                 }
             }
         }
+    }
+
+    /// Reports the live harness endpoints of the local board's agents at this process's first
+    /// claim and whenever the board's rows differ from them (another process may have written
+    /// its own): the board hands out nothing for a session that is not among them.
+    fn report_local<N: Notifier>(&self, notifier: &mut N, reported: &mut bool) {
+        let mut report = || {
+            let live = live_endpoints(&self.local, &self.bridge.host, notifier)?;
+            let pairs: Vec<(&str, &str)> = live
+                .iter()
+                .filter_map(|e| Some((e["kind"].as_str()?, e["target"].as_str()?)))
+                .collect();
+            if !*reported || self.local.endpoints_differ(&self.bridge.host, &pairs)? {
+                self.local_call("bridge.endpoints", json!({"endpoints": live}))?;
+                *reported = true;
+            }
+            anyhow::Ok(())
+        };
+        if let Err(e) = report() {
+            tracing::warn!("local endpoints not reported: {e:#}");
+        }
+    }
+
+    /// One step of the removal of old failed attempts after `pruned`; the position to go on
+    /// from, None once done and the file is compacted.
+    fn prune(&self, pruned: i64) -> Option<i64> {
+        match self.local.prune_failed(pruned) {
+            Ok(Some(next)) => return Some(next),
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!("removing old failed attempts stopped until the next start: {e:#}");
+                return None;
+            }
+        }
+        match self.local.sqlite().map(SqliteStore::compact) {
+            Some(Ok(true)) => tracing::info!("board file compacted"),
+            Some(Err(e)) => tracing::warn!("board file not compacted: {e}"),
+            _ => {}
+        }
+        None
     }
 
     /// Claims up to the local queue's free capacity.
@@ -1018,10 +1074,12 @@ impl Delivery {
         match rows {
             Ok(rows) => {
                 let mut public_live = false;
+                let addresses: Vec<Address> = rows.iter().map(|(_, a, _)| a.clone()).collect();
                 let live: Vec<Endpoint> = rows
                     .into_iter()
-                    .filter(|(_, a, _)| a.kind == Kind::Human || notifier.is_live(a))
-                    .map(|(mailbox_id, _, public)| {
+                    .zip(notifier.live(&addresses))
+                    .filter(|((_, a, _), live)| a.kind == Kind::Human || *live)
+                    .map(|((mailbox_id, _, public), _)| {
                         public_live |= public;
                         Endpoint::Mailbox { mailbox_id }
                     })
@@ -1195,6 +1253,8 @@ impl Delivery {
     pub fn run<N: Notifier>(self, mut notifier: N, stop: Arc<AtomicBool>) {
         let mut next_claim = Instant::now();
         let mut next_rescan = Instant::now();
+        let mut reported = false;
+        let mut pruned = Some(0);
         while !stop.load(Ordering::Relaxed) {
             let released: Vec<String> = std::mem::take(&mut self.mux.lock().forget);
             for token in released {
@@ -1206,7 +1266,8 @@ impl Delivery {
                 self.rescan(&mut notifier);
                 next_rescan = Instant::now() + self.mux.tuning.rescan;
             }
-            if Instant::now() >= next_claim {
+            if self.mux.take_claim() || Instant::now() >= next_claim {
+                self.report_local(&mut notifier, &mut reported);
                 self.refill_local();
                 next_claim = Instant::now() + self.interval;
             }
@@ -1228,6 +1289,7 @@ impl Delivery {
                 skip.insert(origin);
             }
             if injected == 0 && receipts == 0 {
+                pruned = pruned.and_then(|after| self.prune(after));
                 let until_claim = next_claim.saturating_duration_since(Instant::now());
                 self.mux
                     .wait(until_claim.clamp(Duration::from_millis(5), Duration::from_millis(50)));

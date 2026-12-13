@@ -74,8 +74,16 @@ fn target_free(a: &Agent) -> Value {
     })
 }
 
-fn set_binding(db: &dyn Tx, agent_id: &str, address: Option<&Address>) -> OpResult<()> {
-    Ok(db.set_binding(agent_id, address)?)
+/// Binds the name; what was backed off at its former address is due at the new one.
+pub(crate) fn bind(ctx: &Ctx, agent_id: &str, address: &Address) -> OpResult<()> {
+    ctx.db.set_binding(agent_id, Some(address))?;
+    ctx.db.retry_now(
+        &address.host,
+        address.kind.as_str(),
+        &address.target,
+        ctx.now_ms,
+    )?;
+    Ok(())
 }
 
 /// On a shared board a new name is never `human` (each owner's human name is the board's own).
@@ -166,7 +174,7 @@ pub fn register(ctx: &Ctx, body: &Value) -> OpResult<Value> {
         )));
     }
     if agent.address.as_ref() != Some(&own) {
-        set_binding(ctx.db, &agent.id, Some(&own))?;
+        bind(ctx, &agent.id, &own)?;
     }
     if own.kind != Kind::Mailbox && agent.actor_kind.as_deref() != Some(own.kind.as_str()) {
         ctx.db.set_actor_kind(&agent.id, own.kind.as_str())?;
@@ -236,7 +244,7 @@ pub fn unregister(ctx: &Ctx, body: &Value) -> OpResult<Value> {
             )));
         }
     }
-    set_binding(ctx.db, &agent.id, None)?;
+    ctx.db.set_binding(&agent.id, None)?;
     Ok(json!({"name": canonical, "was_registered": true, "address": current.to_string()}))
 }
 
@@ -355,7 +363,7 @@ pub fn pin(ctx: &Ctx, body: &Value) -> OpResult<Value> {
             }
             ctx.db.set_pin(&agent.id, Some(&address.to_string()))?;
             if agent.address.as_ref() != Some(&address) {
-                set_binding(ctx.db, &agent.id, Some(&address))?;
+                bind(ctx, &agent.id, &address)?;
             }
             Ok(json!({"name": agent.canonical(), "pinned": address.to_string()}))
         }

@@ -268,6 +268,85 @@ fn failed_and_dropped_retry_but_duplicate_drop_is_ignored() {
     assert_eq!(b.status_of(&mid, "bob"), "pending");
 }
 
+/// Carol's Claude session closes: no attempt, however long it stays away; the message waits
+/// unread and goes out on the first pass after the session is back.
+#[test]
+fn a_closed_session_gets_no_attempt_and_the_message_on_its_return() {
+    let b = setup();
+    let mut br = b.bridge(FakeNotifier {
+        dead: vec!["claude:s-carol@box".into()],
+        ..Default::default()
+    });
+    let mid = b.send(ALICE, "carol", "x");
+    for _ in 0..5 {
+        br.pass().unwrap();
+        b.d.advance_clock(20 * NOTIFY_RETRY_MS);
+    }
+    assert_eq!(br.notifier().sent.len(), 0);
+    assert_eq!(b.d.with_conn(|tx| tx.attempts()).unwrap(), []);
+    assert_eq!(b.status_of(&mid, "carol"), "pending");
+    let unread = b.ok(CAROL, "inbox.list", json!({}));
+    assert_eq!(unread["items"][0]["message_id"], mid.as_str(), "{unread}");
+    let sent = b.ok(ALICE, "receipt.list", json!({}));
+    assert_eq!(
+        sent["receipts"][0]["delivery"], "waiting (recipient offline)",
+        "{sent}"
+    );
+    br.notifier().dead.clear();
+    br.pass().unwrap();
+    assert_eq!(br.notifier().sent_to("claude:s-carol").len(), 1);
+    assert_eq!(b.status_of(&mid, "carol"), "notified");
+}
+
+/// The name moves to a new session: what waited for the closed one goes there at once, also
+/// when it was backed off after failures.
+#[test]
+fn a_new_session_under_the_name_gets_what_waited_at_once() {
+    let b = setup();
+    let failed = || NotifyOutcome::Failed("refused".into());
+    let mut br = b.bridge(FakeNotifier {
+        outcomes: [failed(), failed(), failed()].into(),
+        ..Default::default()
+    });
+    let mid = b.send(ALICE, "carol", "x");
+    for _ in 0..3 {
+        br.pass().unwrap();
+        b.d.advance_clock(2 * NOTIFY_RETRY_MS);
+    }
+    assert_eq!(br.notifier().sent.len(), 3);
+    br.notifier().dead.push("claude:s-carol@box".into());
+    b.register("claude:s-carol-2", "carol");
+    br.pass().unwrap();
+    assert_eq!(br.notifier().sent_to("claude:s-carol-2").len(), 1);
+    assert_eq!(b.status_of(&mid, "carol"), "notified");
+}
+
+/// A live session whose deliveries fail is tried again after 30 s, 1, 2, 4, 8, 8 ... minutes;
+/// closing and reopening it makes the next attempt due at once.
+#[test]
+fn a_live_session_that_fails_is_retried_with_a_growing_delay() {
+    let b = setup();
+    let mut br = b.bridge(FakeNotifier {
+        outcomes: vec![NotifyOutcome::Failed("refused".into()); 8].into(),
+        ..Default::default()
+    });
+    b.send(ALICE, "carol", "x");
+    br.pass().unwrap();
+    for (i, factor) in [1, 2, 4, 8, 16, 16].into_iter().enumerate() {
+        b.d.advance_clock(factor * NOTIFY_RETRY_MS - 2_000);
+        br.pass().unwrap();
+        assert_eq!(br.notifier().sent.len(), i + 1, "inside the delay {factor}");
+        b.d.advance_clock(2_001);
+        br.pass().unwrap();
+        assert_eq!(br.notifier().sent.len(), i + 2, "after the delay {factor}");
+    }
+    br.notifier().dead.push("claude:s-carol@box".into());
+    br.pass().unwrap();
+    br.notifier().dead.clear();
+    br.pass().unwrap();
+    assert_eq!(br.notifier().sent.len(), 8, "due on the return");
+}
+
 #[test]
 fn denied_and_refused_are_terminal() {
     for status in [ReceiptStatus::Denied, ReceiptStatus::Refused] {

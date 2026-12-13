@@ -75,6 +75,10 @@ pub trait Notifier {
     fn is_live(&mut self, _address: &Address) -> bool {
         true
     }
+    /// Which of `addresses` are live, in their order ([`is_live`](Notifier::is_live) for many at once).
+    fn live(&mut self, addresses: &[Address]) -> Vec<bool> {
+        addresses.iter().map(|a| self.is_live(a)).collect()
+    }
 }
 
 /// Logs every notification and accepts it: local mode without transports.

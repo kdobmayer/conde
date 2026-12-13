@@ -112,6 +112,8 @@ on_both!(
     a_signed_in_report_clears_an_expired_sign_in_and_the_person_is_reachable_again,
     a_held_mailbox_attempt_is_abandoned_when_the_mailbox_leaves_the_endpoints,
     a_hold_reported_after_its_mailbox_left_is_abandoned,
+    a_mailbox_without_a_live_session_gets_no_attempt_until_it_is_back,
+    failed_attempts_of_an_earlier_version_are_removed_at_the_start,
     a_hold_reported_after_its_mailbox_came_back_is_kept,
     the_route_revision_orders_snapshots_and_answers,
     a_takeover_abandons_only_open_attempts,
@@ -1697,6 +1699,9 @@ async fn a_held_mailbox_attempt_is_abandoned_when_the_mailbox_leaves_the_endpoin
     home.outcome(&attempt, 1, "held", None).await;
     home.send(json!({"v": 1, "type": "endpoints", "added": [], "removed": [{"kind": "mailbox", "mailbox_id": desk}]}))
         .await;
+    home.none("notify", Duration::from_millis(500)).await;
+    home.send(json!({"v": 1, "type": "endpoints", "added": [{"kind": "mailbox", "mailbox_id": desk}], "removed": []}))
+        .await;
     let again = home.next("notify").await;
     assert_ne!(again["attempt_id"], attempt.as_str(), "re-attempted");
     let old =
@@ -1709,6 +1714,84 @@ async fn a_held_mailbox_attempt_is_abandoned_when_the_mailbox_leaves_the_endpoin
         (old.status.as_str(), old.reason.as_deref()),
         ("abandoned", Some("recipient offline"))
     );
+}
+
+/// The daemon is connected, the mailbox's session is closed: no attempt is claimed for it. The
+/// message goes out when the mailbox is an endpoint again, also inside the delay of an earlier
+/// failure.
+async fn a_mailbox_without_a_live_session_gets_no_attempt_until_it_is_back(d: Arc<Dispatcher>) {
+    let fx = fixture(&d, config()).await;
+    let (mut home, ids) = migrated(&fx, &["desk"], 8).await;
+    let desk = ids[0].clone();
+    home.next("routes").await;
+    let first = home.next("notify").await;
+    let attempt = first["attempt_id"].as_str().unwrap().to_string();
+    home.outcome(&attempt, 1, "failed", Some("recipient offline"))
+        .await;
+    home.send(json!({"v": 1, "type": "endpoints", "added": [], "removed": [{"kind": "mailbox", "mailbox_id": desk}]}))
+        .await;
+    eventually("the removal recorded", || async {
+        !endpoint_live(&d, &desk).await
+    })
+    .await;
+    let made = fx.s.attempts().await.len();
+    fx.s.send(&fx.ben, RELAY, "kd/desk", "while away").await;
+    d.advance_clock(100 * conde::dispatch::NOTIFY_RETRY_MS);
+    home.none("notify", Duration::from_millis(1500)).await;
+    assert_eq!(fx.s.attempts().await.len(), made);
+    d.advance_clock(-100 * conde::dispatch::NOTIFY_RETRY_MS);
+    home.send(json!({"v": 1, "type": "endpoints", "added": [{"kind": "mailbox", "mailbox_id": desk}], "removed": []}))
+        .await;
+    let (a, b) = (home.next("notify").await, home.next("notify").await);
+    let got = [&a["notification_id"], &b["notification_id"]];
+    assert!(got.contains(&&first["notification_id"]), "{a} {b}");
+    assert_ne!(got[0], got[1]);
+}
+
+/// The server removes the failed attempts of earlier versions after its start, and only those.
+async fn failed_attempts_of_an_earlier_version_are_removed_at_the_start(d: Arc<Dispatcher>) {
+    let d2 = d.clone();
+    blocking(move || {
+        let p = d2.principal("kd", "homepc", false).unwrap();
+        for (actor, name) in [(DESK, "desk"), (WORKER, "worker")] {
+            let mut req =
+                conde::protocol::Request::new("r", "agent.register", json!({"name": name}));
+            req.actor = Some(actor.into());
+            req.idempotency_key = Some(conde::util::new_ulid());
+            assert!(d2.dispatch(&p, &req).ok);
+        }
+        let mut req = conde::protocol::Request::new(
+            "r",
+            "message.send",
+            json!({"to": {"agent": "worker"}, "text": "x"}),
+        );
+        req.actor = Some(DESK.into());
+        req.idempotency_key = Some("s".into());
+        assert!(d2.dispatch(&p, &req).ok);
+        let n = d2.with_conn(|t| t.notifications()).unwrap().remove(0).id;
+        d2.with_tx(|t| {
+            for i in 0..4500 {
+                let (instance, status) = match i {
+                    10 => ("slack", "failed"),
+                    20 => ("gone", "held"),
+                    _ => ("gone", "failed"),
+                };
+                let id = format!("old-{i}");
+                t.insert_attempt(&id, &n, instance, 1, "homepc", "")?;
+                t.update_attempt(&id, status, Some("no live Claude session"), None, "t")?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    })
+    .await;
+    let s = srv(&d, config()).await;
+    eventually("the failed attempts removed", || async {
+        s.attempts().await.len() == 2
+    })
+    .await;
+    let left: Vec<String> = s.attempts().await.into_iter().map(|a| a.id).collect();
+    assert_eq!(left, ["old-10", "old-20"]);
 }
 
 /// Whether the board lists `mailbox` among the host's live endpoints.

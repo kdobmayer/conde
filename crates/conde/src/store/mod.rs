@@ -1132,8 +1132,8 @@ pub trait Tx {
     // notifications and attempts
     /// Inserts a pending notification; an existing id is left untouched.
     fn insert_notification(&self, n: &NewNotification) -> StoreResult<()>;
-    /// Pending notifications due at `now` whose recipient is bound on `host`,
-    /// by due time then insertion order.
+    /// Pending notifications due at `now` whose recipient is bound on `host`, by due time then
+    /// insertion order. A Claude or mailbox recipient counts only while it is a live endpoint.
     fn due_notifications(
         &self,
         now: i64,
@@ -1168,6 +1168,15 @@ pub trait Tx {
         recipient_id: &str,
         cursor: i64,
     ) -> StoreResult<u64>;
+    /// Makes the backed-off pending notifications of the agents bound to (kind, target) on
+    /// `host` due at `now`.
+    fn retry_now(&self, host: &str, kind: &str, target: &str, now: i64) -> StoreResult<()>;
+    /// The notification's attempts at the recipient's current binding that ended without
+    /// reaching it (failed, expired, dropped).
+    fn failed_attempts(&self, notification_id: &str) -> StoreResult<i64>;
+    /// Deletes the failed bridge attempts among the next `limit` attempts after `after`, by
+    /// insertion order; the position to go on from, None at the end.
+    fn prune_failed(&self, after: i64, limit: i64) -> StoreResult<Option<i64>>;
     /// Sets the status and, when given, the next attempt time.
     fn settle_notification(
         &self,

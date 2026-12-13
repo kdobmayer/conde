@@ -24,6 +24,7 @@ use std::time::Duration;
 use anyhow::Context;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
@@ -42,9 +43,9 @@ use crate::notify::Notifier;
 use crate::protocol::v2::{BoardPart, LOCAL_BOARD, label, op};
 use crate::protocol::{ErrorCode, MAX_FRAME, Request, Response};
 use crate::server;
-use crate::store::Tx;
 use crate::store::local::{BoardOpKind, LocalTx, PublicationState};
 use crate::store::sqlite::SqliteTx;
+use crate::store::{Tx, Wake};
 use crate::util::{local_host, local_user};
 
 /// How often sessions are rescanned (endpoint reporting, session replacement).
@@ -121,6 +122,9 @@ pub fn run(opts: Options) -> anyhow::Result<()> {
         let _rt = runtime.enter();
         termination()
     };
+    // The delivery thread reads receipts every turn: a wait after each send would hold back
+    // the next notification.
+    let notifier = notifier.without_receipt_wait();
     let daemon = runtime.block_on(async { Daemon::start(&opts, notifier) })?;
     runtime.block_on(daemon.serve(stop));
     drop(runtime);
@@ -396,6 +400,17 @@ impl Daemon {
             claude_config: opts.claude_config.clone(),
             rt: tokio::runtime::Handle::current(),
             legacy: Mutex::default(),
+        });
+        // The store raises a wake when a commit leaves a notification pending: claim it at once.
+        let (mut wakes, woken) = (local.store().pending().events(), mux.clone());
+        tokio::spawn(async move {
+            loop {
+                match wakes.recv().await {
+                    Ok(Wake::Host(_) | Wake::All) | Err(RecvError::Lagged(_)) => woken.claim_soon(),
+                    Ok(_) => {}
+                    Err(RecvError::Closed) => return,
+                }
+            }
         });
         let stop_delivery = Arc::new(AtomicBool::new(false));
         let delivery = Delivery {

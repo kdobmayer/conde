@@ -141,6 +141,12 @@ pub trait NotificationSource: Send + Sync {
     ) -> Recorded {
         Recorded::Accepted
     }
+    /// Whether the endpoints recorded for the host differ from `endpoints`, the set its live
+    /// connection holds: read after an answered ping, and a difference is recorded again with
+    /// [`NotificationSource::endpoints`]. Called from a blocking thread. Default: no difference.
+    fn endpoints_differ(&self, _host_id: &str, _endpoints: &[Endpoint]) -> bool {
+        false
+    }
     /// Store events, from this or any other server replica: the server wakes the
     /// matching bridge's pending poll and closes a fenced instance's connection.
     /// Called once at start, inside the runtime. Default: none (poll only).

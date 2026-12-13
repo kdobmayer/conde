@@ -2993,9 +2993,14 @@ async fn a_first_enrollment_is_greeted_once_and_the_admin_agent_told(d: Arc<Disp
             && text.contains("conde publish <name> --board clearscale"),
         "{text}"
     );
-    // the notice reaches the admin agent's host as a notification; the greeting pages no one
-    let d2 = d.clone();
+    // the notice reaches the admin agent's host as a notification once its mailbox is reported
+    // live; the greeting pages no one
+    let (d2, mailbox) = (d.clone(), admin_id.clone());
     let pending = blocking(move || {
+        d2.with_tx(|t| {
+            Ok(t.replace_endpoints("box", "bridge-1", &[("mailbox", &mailbox)], "t")?)
+        })
+        .unwrap();
         d2.with_conn(|t| t.due_notifications(i64::MAX, "box", 10))
             .unwrap()
     })

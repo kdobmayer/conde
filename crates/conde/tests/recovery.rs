@@ -18,6 +18,12 @@ fn bridge_call(b: &Board, p: &Principal, op: &str, body: Value) -> Reply {
     b.call_as(p, "human:krisz", op, body)
 }
 
+/// The bridge's report that Carol's session is open.
+fn carol_live(b: &Board, p: &Principal) -> Value {
+    let live = json!({"endpoints": [{"kind": "claude", "target": "s-carol"}]});
+    bridge_call(b, p, "bridge.endpoints", live).unwrap()
+}
+
 #[test]
 fn provisional_acceptance_is_resent_after_restart_and_after_rebind() {
     let b = setup();
@@ -132,6 +138,7 @@ fn a_late_outcome_never_reopens_a_read_message() {
             };
             let p = b.d.bridge_principal(&b.p);
             bridge_call(&b, &p, "bridge.fence", json!({})).unwrap();
+            carol_live(&b, &p);
             let claim = bridge_call(&b, &p, "bridge.claim", json!({})).unwrap();
             assert_eq!(
                 claim["jobs"].as_array().unwrap().len(),
@@ -193,6 +200,7 @@ fn a_read_after_a_hold_settles_the_notification() {
             };
             let p = b.d.bridge_principal(&b.p);
             bridge_call(&b, &p, "bridge.fence", json!({})).unwrap();
+            carol_live(&b, &p);
             let claim = bridge_call(&b, &p, "bridge.claim", json!({})).unwrap();
             let attempt = claim["jobs"][0]["attempt_id"].as_str().unwrap().to_string();
             bridge_call(
@@ -241,6 +249,7 @@ fn later_channel_read(b: Board, announce: bool) {
     let m1 = b.send(ALICE, "#dev", "@carol first");
     let p = b.d.bridge_principal(&b.p);
     bridge_call(&b, &p, "bridge.fence", json!({})).unwrap();
+    carol_live(&b, &p);
     let claim = bridge_call(&b, &p, "bridge.claim", json!({})).unwrap();
     let attempt = claim["jobs"][0]["attempt_id"].as_str().unwrap().to_string();
     bridge_call(
@@ -362,6 +371,7 @@ fn fence_makes_one_instance_active_and_open_attempts_follow_it() {
         bridge_call(&b, &old, "bridge.fence", json!({})).unwrap()["active"],
         true
     );
+    carol_live(&b, &old);
     let claim = bridge_call(&b, &old, "bridge.claim", json!({"open": true})).unwrap();
     let attempt = claim["jobs"][0]["attempt_id"].as_str().unwrap().to_string();
     assert_eq!(claim["jobs"][0]["recipient"], "krisz/carol");
@@ -420,6 +430,7 @@ fn endpoints_abandon_holds_on_sessions_that_stopped() {
     let mid = b.send(ALICE, "carol", "x");
     let p = b.d.bridge_principal(&b.p);
     bridge_call(&b, &p, "bridge.fence", json!({})).unwrap();
+    carol_live(&b, &p);
     let claim = bridge_call(&b, &p, "bridge.claim", json!({})).unwrap();
     let attempt = claim["jobs"][0]["attempt_id"].as_str().unwrap().to_string();
     bridge_call(
@@ -429,8 +440,7 @@ fn endpoints_abandon_holds_on_sessions_that_stopped() {
         json!({"attempt_id": attempt, "outcome": "held"}),
     )
     .unwrap();
-    let live = json!({"endpoints": [{"kind": "claude", "target": "s-carol"}]});
-    let r = bridge_call(&b, &p, "bridge.endpoints", live).unwrap();
+    let r = carol_live(&b, &p);
     assert_eq!(r["abandoned"], json!([]));
     assert_eq!(b.status_of(&mid, "carol"), "held");
     let r = bridge_call(&b, &p, "bridge.endpoints", json!({"endpoints": []})).unwrap();

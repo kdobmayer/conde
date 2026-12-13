@@ -378,6 +378,16 @@ fn endpoint_of(address: &str) -> Option<Endpoint> {
     }
 }
 
+/// An endpoint as the store's (kind, target). A mailbox is taken only from a host migrated to
+/// v2 (bridge.endpoints decides).
+fn kind_target(e: &Endpoint) -> (&'static str, &str) {
+    match e {
+        Endpoint::Claude { session_id } => ("claude", session_id),
+        Endpoint::Codex { thread_id } => ("codex", thread_id),
+        Endpoint::Mailbox { mailbox_id } => ("mailbox", mailbox_id),
+    }
+}
+
 impl NotificationSource for Board {
     fn pending_for_host(&self, host_id: &str, bridge_instance: &str) -> Vec<Notify> {
         match self.poll(host_id, bridge_instance) {
@@ -649,17 +659,17 @@ impl NotificationSource for Board {
         }
     }
 
+    /// A read that fails counts as no difference: the next ping asks again.
+    fn endpoints_differ(&self, host_id: &str, endpoints: &[Endpoint]) -> bool {
+        let live: Vec<(&str, &str)> = endpoints.iter().map(kind_target).collect();
+        self.d.endpoints_differ(host_id, &live).unwrap_or(false)
+    }
+
     fn endpoints(&self, host_id: &str, bridge_instance: &str, endpoints: &[Endpoint]) -> Recorded {
         let list: Vec<Value> = endpoints
             .iter()
-            .map(|e| match e {
-                Endpoint::Claude { session_id } => json!({"kind": "claude", "target": session_id}),
-                Endpoint::Codex { thread_id } => json!({"kind": "codex", "target": thread_id}),
-                // Taken only from a host migrated to v2 (bridge.endpoints decides).
-                Endpoint::Mailbox { mailbox_id } => {
-                    json!({"kind": "mailbox", "target": mailbox_id})
-                }
-            })
+            .map(kind_target)
+            .map(|(kind, target)| json!({"kind": kind, "target": target}))
             .collect();
         match self.bridge_op(
             host_id,
@@ -803,8 +813,36 @@ pub async fn start_on(
     .await
     .map_err(std::io::Error::other)?
     .map_err(std::io::Error::other)?;
+    if !moved {
+        tokio::spawn(prune_failed(d.clone()));
+    }
     let board = Arc::new(Board::new(d));
     conde_remote::start_on(listener, config, board.clone(), board.clone(), board).await
+}
+
+/// The pause after a removal step that took `step`: four times the step, at least 50 ms, so
+/// the removal uses at most a fifth of the time however slow the database is.
+fn prune_pause(step: Duration) -> Duration {
+    (step * 4).max(Duration::from_millis(50))
+}
+
+/// Removes the failed attempts an earlier version left, step by step beside the requests.
+async fn prune_failed(d: Arc<Dispatcher>) {
+    let mut after = 0;
+    loop {
+        let d = d.clone();
+        let started = std::time::Instant::now();
+        match tokio::task::spawn_blocking(move || d.prune_failed(after)).await {
+            Ok(Ok(Some(next))) => after = next,
+            Ok(Ok(None)) => return,
+            Ok(Err(e)) => {
+                tracing::warn!("removing old failed attempts stopped until the next start: {e:#}");
+                return;
+            }
+            Err(_) => return,
+        }
+        tokio::time::sleep(prune_pause(started.elapsed())).await;
+    }
 }
 
 /// `conde server`: serve until SIGTERM / SIGINT, then close within the grace.
@@ -862,4 +900,21 @@ pub fn run(d: Arc<Dispatcher>, listen: SocketAddr) -> anyhow::Result<()> {
         }
         Ok(())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_removal_pause_follows_the_cost_of_a_step() {
+        assert_eq!(
+            prune_pause(Duration::from_millis(2)),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            prune_pause(Duration::from_millis(500)),
+            Duration::from_secs(2)
+        );
+    }
 }

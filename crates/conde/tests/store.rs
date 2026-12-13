@@ -1160,6 +1160,16 @@ fn notifications_and_attempts(s: &dyn Store) {
             .unwrap();
         tx.insert_notification(&notification("lost", &mid(1), unbound, 0))
             .unwrap();
+        let due_on = |host: &str| tx.due_notifications(1000, host, 10).unwrap().len();
+        assert_eq!(
+            (due_on("box"), due_on("far")),
+            (2, 0),
+            "nothing for a Claude session its host does not report"
+        );
+        tx.replace_endpoints("box", "bridge-1", &[("claude", "s1")], "t")
+            .unwrap();
+        tx.replace_endpoints("far", "bridge-2", &[("claude", "s9")], "t")
+            .unwrap();
         let due: Vec<String> = tx
             .due_notifications(1000, "box", 10)
             .unwrap()

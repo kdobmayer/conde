@@ -40,6 +40,13 @@ impl HarnessNotifier {
         }
     }
 
+    /// For a caller that polls receipts in a loop of its own: a send is followed by no wait, so
+    /// the next notification is not held back; the receipt is read at a later poll.
+    pub fn without_receipt_wait(mut self) -> HarnessNotifier {
+        self.receipt_wait = Duration::ZERO;
+        self
+    }
+
     pub fn claude_sessions(&self) -> Vec<ClaudeSession> {
         discover_claude(self.claude_config.as_deref())
     }
@@ -168,14 +175,22 @@ impl Notifier for HarnessNotifier {
     /// id stays resumable, so it is always live (a queued notification waits
     /// for the thread's next turn; abandoning it would only queue it again).
     fn is_live(&mut self, address: &Address) -> bool {
-        match address.kind {
-            Kind::Claude => self
-                .claude_sessions()
-                .iter()
-                .any(|s| s.session_id == address.target),
-            Kind::Codex | Kind::Human => true,
-            Kind::Mailbox => false,
-        }
+        self.live(std::slice::from_ref(address)) == [true]
+    }
+
+    fn live(&mut self, addresses: &[Address]) -> Vec<bool> {
+        let sessions = match addresses.iter().any(|a| a.kind == Kind::Claude) {
+            true => self.live_claude(),
+            false => Vec::new(),
+        };
+        addresses
+            .iter()
+            .map(|a| match a.kind {
+                Kind::Claude => sessions.contains(&a.target),
+                Kind::Codex | Kind::Human => true,
+                Kind::Mailbox => false,
+            })
+            .collect()
     }
 }
 

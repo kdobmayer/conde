@@ -2229,6 +2229,10 @@ impl Tx for PgTx {
                 "SELECT n.notification_id, n.message_id, n.recipient_agent_id, n.kind
                  FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
                  WHERE n.status = 'pending' AND n.next_attempt_at <= $1 AND a.host_id = $2
+                   AND (a.address_kind NOT IN ('claude', 'mailbox')
+                        OR EXISTS (SELECT 1 FROM endpoints e
+                                   WHERE e.host_id = a.host_id AND e.kind = a.address_kind
+                                     AND e.target = a.address_target))
                  ORDER BY n.next_attempt_at, n.notification_seq LIMIT $3",
                 &[&now, &host, &limit],
             )?
@@ -2353,6 +2357,46 @@ impl Tx for PgTx {
         )? > 0)
     }
 
+    fn retry_now(&self, host: &str, kind: &str, target: &str, now: i64) -> StoreResult<()> {
+        self.execute(
+            "UPDATE notifications SET next_attempt_at = $4
+             WHERE status = 'pending' AND next_attempt_at > $4 AND recipient_agent_id IN
+               (SELECT agent_id FROM agents WHERE host_id = $1 AND address_kind = $2 AND address_target = $3)",
+            &[&host, &kind, &target, &now],
+        )?;
+        Ok(())
+    }
+
+    fn failed_attempts(&self, notification_id: &str) -> StoreResult<i64> {
+        Ok(self
+            .query_one(
+                "SELECT COUNT(*) FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
+                 JOIN attempts t ON t.notification_id = n.notification_id
+                 WHERE n.notification_id = $1 AND t.status IN ('failed', 'expired', 'dropped')
+                   AND t.target_binding_version = a.binding_version AND t.bridge_instance <> 'slack'",
+                &[&notification_id],
+            )?
+            .get(0))
+    }
+
+    fn prune_failed(&self, after: i64, limit: i64) -> StoreResult<Option<i64>> {
+        let end: Option<i64> = self
+            .query_one(
+                "SELECT MAX(attempt_seq) FROM
+                   (SELECT attempt_seq FROM attempts WHERE attempt_seq > $1 ORDER BY attempt_seq LIMIT $2) x",
+                &[&after, &limit],
+            )?
+            .get(0);
+        if let Some(end) = &end {
+            self.execute(
+                "DELETE FROM attempts WHERE attempt_seq > $1 AND attempt_seq <= $2 AND status = 'failed'
+                   AND bridge_instance <> 'slack'",
+                &[&after, end],
+            )?;
+        }
+        Ok(end)
+    }
+
     fn settle_notification(
         &self,
         id: &str,
@@ -2419,7 +2463,7 @@ impl Tx for PgTx {
                         n.notification_id, n.message_id, n.recipient_agent_id
                  FROM attempts t JOIN notifications n ON n.notification_id = t.notification_id
                  JOIN agents a ON a.agent_id = n.recipient_agent_id
-                 WHERE (t.status IN ('held', 'dispatching') OR (t.status = 'accepted' AND n.status = 'notified'))
+                 WHERE t.status IN ('held', 'dispatching', 'accepted') AND (t.status <> 'accepted' OR n.status = 'notified')
                    AND n.status IN ('pending', 'dispatching', 'notified', 'held')
                    AND (a.host_id = $2 OR a.host_id IS NULL)
                    AND (t.bridge_instance <> $1 OR t.target_binding_version <> a.binding_version)

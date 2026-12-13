@@ -6,10 +6,34 @@ use std::sync::Arc;
 use anyhow::{Context, anyhow};
 use serde_json::{Value, json};
 
-use crate::address::Address;
+use crate::address::{Address, Kind};
 use crate::dispatch::{Dispatcher, Principal};
 use crate::notify::Notifier;
 use crate::protocol::Request;
+
+/// The local board's live endpoints on `host`, as `bridge.endpoints` takes them: every harness
+/// address an agent is bound to whose session `notifier` finds live.
+pub(crate) fn live_endpoints<N: Notifier>(
+    d: &Dispatcher,
+    host: &str,
+    notifier: &mut N,
+) -> anyhow::Result<Vec<Value>> {
+    let mut bound: Vec<Address> = d
+        .with_conn(|tx| tx.agents_on_host(host))?
+        .into_iter()
+        .filter_map(|a| a.address)
+        .filter(|a| !matches!(a.kind, Kind::Human | Kind::Mailbox))
+        .collect();
+    bound.sort_by(|a, b| (a.kind.as_str(), &a.target).cmp(&(b.kind.as_str(), &b.target)));
+    bound.dedup();
+    let live = notifier.live(&bound);
+    Ok(bound
+        .iter()
+        .zip(live)
+        .filter(|(_, live)| *live)
+        .map(|(a, _)| json!({"kind": a.kind.as_str(), "target": a.target}))
+        .collect())
+}
 
 pub struct Bridge<N: Notifier> {
     dispatcher: Arc<Dispatcher>,
@@ -94,6 +118,8 @@ impl<N: Notifier> Bridge<N> {
     /// One pass: late receipts, liveness of open holds, then due notifications.
     pub fn pass(&mut self) -> anyhow::Result<()> {
         self.settle_receipts()?;
+        let live = live_endpoints(&self.dispatcher, &self.principal.host, &mut self.notifier)?;
+        self.call("bridge.endpoints", json!({"endpoints": live}))?;
         let claim = self.call("bridge.claim", json!({"limit": 100}))?;
         for held in claim["held"].as_array().into_iter().flatten() {
             let (Some(attempt), Some(address)) =

@@ -219,6 +219,8 @@ struct Host {
     host: String,
     harness: Harness,
     tuning: Tuning,
+    /// The daemon's claim interval.
+    interval: Duration,
     daemon: Option<Running>,
 }
 
@@ -252,6 +254,7 @@ impl Host {
             host: host.into(),
             harness: Harness::default(),
             tuning,
+            interval: Duration::from_millis(50),
             daemon: None,
         }
     }
@@ -271,7 +274,7 @@ impl Host {
         let mut o = Options::new(self.dir.path().join("data"), self.sock());
         o.config_dir = Some(self.config());
         o.claude_config = Some(self.dir.path().join("claude"));
-        o.interval = Duration::from_millis(50);
+        o.interval = self.interval;
         o.retry_backoff = Some(Duration::from_millis(300));
         o.host = Some(self.host.clone());
         o.user = Some(self.user.clone());
@@ -472,6 +475,140 @@ fn id_of(sent: &Value) -> String {
 
 fn bare(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, b)| b)
+}
+
+fn attempts_of(h: &Host) -> Vec<conde::store::AttemptRow> {
+    let db = h.dir.path().join("data/conde.db");
+    let store = conde::store::sqlite::SqliteStore::open_read_only(&db).unwrap();
+    let tx = conde::store::Store::begin(&store, conde::store::Mode::Read).unwrap();
+    tx.attempts().unwrap()
+}
+
+/// Waits until the daemon has reported `n` live endpoints to the local board.
+fn wait_endpoints(h: &Host, n: i64) {
+    let db = h.dir.path().join("data/conde.db");
+    wait_for(&format!("{n} reported endpoint(s)"), || {
+        let store = conde::store::sqlite::SqliteStore::open_read_only(&db).unwrap();
+        let tx = conde::store::Store::begin(&store, conde::store::Mode::Read).unwrap();
+        (tx.count_endpoints().unwrap() == n).then_some(())
+    });
+}
+
+/// The daemon against a closed session: 20 retry delays pass without a push or an attempt row;
+/// the session's return, then a new session under the name, get the message at once.
+#[test]
+fn a_closed_session_costs_nothing_until_it_is_back_or_replaced() {
+    let mut h = Host::new("kdobmayer", "homepc");
+    h.start();
+    let sender = h.codex("sender", "t-sender");
+    h.claude("worker", "s-one");
+    // The daemon reads the live sessions just before a claim: the send waits for the report
+    // that has the session closed, as one that races it costs a single failed attempt.
+    wait_endpoints(&h, 2);
+    h.harness.gone("s-one");
+    wait_endpoints(&h, 1);
+    let first = id_of(&h.send(&sender, "worker", "one", None).unwrap());
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(h.harness.pushes_of(&first).is_empty());
+    assert_eq!(attempts_of(&h), []);
+
+    h.harness.live("s-one");
+    assert_eq!(h.harness.wait_pushes(&first, 1).len(), 1);
+
+    h.harness.gone("s-one");
+    wait_endpoints(&h, 1);
+    let second = id_of(&h.send(&sender, "worker", "two", None).unwrap());
+    h.claude("worker", "s-two");
+    let pushed = h.harness.wait_pushes(&second, 1);
+    assert_eq!(pushed.last().unwrap().address, "claude:s-two@homepc");
+}
+
+/// Endpoint rows that another process overwrote behind the running daemon are reported again
+/// at its next claim: the live session gets its message although its sessions did not change.
+#[test]
+fn endpoint_rows_overwritten_behind_the_daemon_are_reported_again() {
+    let mut h = Host::new("kdobmayer", "homepc");
+    h.start();
+    let sender = h.codex("sender", "t-sender");
+    h.claude("worker", "s-one");
+    wait_endpoints(&h, 2);
+    let board = conde::dispatch::Dispatcher::open(&h.dir.path().join("data/conde.db")).unwrap();
+    board
+        .with_tx(|tx| Ok(tx.replace_endpoints("homepc", "one-shot", &[], "t")?))
+        .unwrap();
+    let id = id_of(&h.send(&sender, "worker", "one", None).unwrap());
+    assert_eq!(
+        h.harness.wait_pushes(&id, 1)[0].address,
+        "claude:s-one@homepc"
+    );
+}
+
+/// A send on the local board is claimed at the store's wake: with a claim interval of a minute
+/// the notification still arrives at once.
+#[test]
+fn a_local_send_is_delivered_at_once_not_at_the_next_interval() {
+    let mut h = Host::new("kdobmayer", "homepc");
+    h.interval = Duration::from_secs(60);
+    h.start();
+    let sender = h.codex("sender", "t-sender");
+    h.claude("worker", "s-one");
+    // the claim at the start is over before the send
+    std::thread::sleep(Duration::from_millis(500));
+    let sent = Instant::now();
+    let id = id_of(&h.send(&sender, "worker", "now", None).unwrap());
+    h.harness.wait_pushes(&id, 1);
+    assert!(
+        sent.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        sent.elapsed()
+    );
+}
+
+/// A board file full of an earlier version's failed attempts: the daemon answers while it
+/// removes them, keeps every other attempt, and the file shrinks.
+#[test]
+fn old_failed_attempts_go_and_the_file_shrinks() {
+    let mut h = Host::new("kdobmayer", "homepc");
+    h.start();
+    let sender = h.codex("sender", "t-sender");
+    h.codex("worker", "t-worker");
+    let id = id_of(&h.send(&sender, "worker", "kept", None).unwrap());
+    h.harness.wait_pushes(&id, 1);
+    wait_for("the delivery recorded", || {
+        (attempts_of(&h).first()?.status == "accepted").then_some(())
+    });
+    h.kill();
+    let db = h.dir.path().join("data/conde.db");
+    let store = conde::store::sqlite::SqliteStore::open(&db).unwrap();
+    store.with_connection(|c| {
+        c.execute_batch(
+            "WITH RECURSIVE i(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM i WHERE n < 100000)
+             INSERT INTO attempts(attempt_id, notification_id, bridge_instance, target_binding_version, status, reason, host_id, text)
+             SELECT 'dead-' || n, (SELECT notification_id FROM notifications), CASE WHEN n = 7 THEN 'slack' ELSE 'gone' END,
+                    1, 'failed', 'no live Claude session', 'homepc', printf('%0200d', n) FROM i;
+             PRAGMA wal_checkpoint(TRUNCATE);",
+        )
+        .unwrap()
+    });
+    drop(store);
+    let size = || std::fs::metadata(&db).unwrap().len();
+    let before = size();
+    let started = Instant::now();
+    h.start();
+    h.ok(&sender, "inbox.list", json!({}), None);
+    let answered = started.elapsed();
+    wait_for("the file compacted", || {
+        (size() < before / 10).then_some(())
+    });
+    let cleaned = started.elapsed();
+    assert!(answered < cleaned, "{answered:?} {cleaned:?}");
+    let left = attempts_of(&h);
+    let failed: Vec<_> = left.iter().filter(|a| a.status == "failed").collect();
+    assert_eq!(failed.len(), 1, "the Slack send only: {left:?}");
+    assert_eq!(failed[0].bridge_instance, "slack");
+    assert!(left.len() > 1, "the delivery's own attempts stay: {left:?}");
+    let again = id_of(&h.send(&sender, "worker", "after", None).unwrap());
+    h.harness.wait_pushes(&again, 1);
 }
 
 #[test]

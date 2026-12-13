@@ -914,8 +914,13 @@ impl Drop for AbortOnDrop {
 /// bridge sent them (a hold for a mailbox the bridge reported just before stays after it).
 enum Work {
     Outcome(Outcome),
-    /// The connection's full endpoint set after an `endpoints` frame.
-    Endpoints(Vec<Endpoint>),
+    /// The connection's full endpoint set. After an `endpoints` frame it is recorded; after an
+    /// answered ping (`repair`) only when the stored set differs from it, as another replica's
+    /// late write may stand there.
+    Endpoints {
+        all: Vec<Endpoint>,
+        repair: bool,
+    },
     /// A sign-in relay's event, recorded in the order the helper reported them.
     Relay(RelayEvent),
     /// A `machine_event`, in order with the relay's events.
@@ -947,12 +952,20 @@ async fn record_outcomes(
                 let _ = tokio::task::spawn_blocking(move || source.machine_event(&h, &event)).await;
                 continue;
             }
-            Work::Endpoints(all) => {
+            Work::Endpoints { all, repair } => {
                 let (shared, h, i) = (shared.clone(), host.clone(), instance.clone());
                 let written = tokio::task::spawn_blocking(move || {
+                    // The repair's read runs before the registry lock, which async code takes
+                    // too; the write below is the registered connection's live set either way.
+                    if repair && !shared.source.endpoints_differ(&h, &all) {
+                        return Recorded::Accepted;
+                    }
                     let bridges = shared.bridges.lock().unwrap_or_else(|p| p.into_inner());
                     if bridges.get(&h).is_none_or(|b| b.conn_id != conn_id) {
                         return Recorded::Accepted; // replaced: the new hello's snapshot stands
+                    }
+                    if repair {
+                        tracing::warn!(host = %h, instance = %i, "stored endpoints differ from the live connection's; recording them again");
                     }
                     shared.source.endpoints(&h, &i, &all)
                 })
@@ -1118,6 +1131,9 @@ impl Conn {
                             if unanswered > 0 {
                                 unanswered = 0;
                                 self.heartbeat(cfg.ping_interval);
+                                // A full queue only skips this check: the next ping asks again.
+                                let all = self.endpoints.iter().cloned().collect();
+                                let _ = outcome_tx.try_send(Work::Endpoints { all, repair: true });
                             }
                             continue
                         }
@@ -1347,7 +1363,8 @@ impl Conn {
                     .extend(diff.added.into_iter().filter(|e| speaks(proto, e)));
                 // Behind the outcomes read before it, in the same ordered worker.
                 let all: Vec<Endpoint> = self.endpoints.iter().cloned().collect();
-                self.enqueue(outcome_tx, stop_tx, Work::Endpoints(all));
+                let work = Work::Endpoints { all, repair: false };
+                self.enqueue(outcome_tx, stop_tx, work);
                 None
             }
             "relay_event" => {

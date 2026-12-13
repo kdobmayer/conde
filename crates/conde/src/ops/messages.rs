@@ -18,7 +18,7 @@ use crate::dispatch::{
     too_large,
 };
 use crate::protocol::{MAX_ATTACHMENT, MAX_MESSAGE_ATTACHMENTS, MAX_TEXT, PAGE, SEARCH_SCAN};
-use crate::store::{NewMessage, NewNotification, SearchScope, Tx, topics};
+use crate::store::{EndpointRow, NewMessage, NewNotification, SearchScope, Tx, topics};
 use crate::util::{After, is_ulid, iso_from_ms, ms_from_iso, new_ulid, parse_after};
 
 static MENTION: LazyLock<Regex> = LazyLock::new(|| {
@@ -736,6 +736,9 @@ fn feed_page(ctx: &Ctx, rows: &[MsgRow], cursor: i64) -> OpResult<Value> {
 /// the last attempt's outcome while a retry is pending.
 fn dm_delivery(ctx: &Ctx, message_id: &str, recipient: &str) -> OpResult<Option<String>> {
     let row = ctx.db.dm_delivery(message_id, recipient)?;
+    if row.as_ref().is_some_and(|d| d.status == "pending") && offline(ctx, recipient)? {
+        return Ok(Some("waiting (recipient offline)".to_string()));
+    }
     Ok(row.map(|d| match (d.status.as_str(), d.last_attempt) {
         ("pending", Some(last)) => match d.reason {
             Some(why) => format!("retrying after {last} ({why})"),
@@ -744,6 +747,18 @@ fn dm_delivery(ctx: &Ctx, message_id: &str, recipient: &str) -> OpResult<Option<
         ("dispatching", _) => "sending".to_string(),
         _ => d.status.clone(),
     }))
+}
+
+/// Whether the recipient is a Claude session or a mailbox that is not a live endpoint: no
+/// attempt is made until it is back.
+fn offline(ctx: &Ctx, recipient: &str) -> OpResult<bool> {
+    let address = agents::by_id(ctx.db, recipient)?.and_then(|a| a.address);
+    let Some(a) = address.filter(|a| matches!(a.kind, Kind::Claude | Kind::Mailbox)) else {
+        return Ok(false);
+    };
+    let live =
+        |e: EndpointRow| e.host == a.host && e.kind == a.kind.as_str() && e.target == a.target;
+    Ok(!ctx.db.endpoint_rows()?.into_iter().any(live))
 }
 
 pub fn forbid_non_member(raw: &str) -> crate::dispatch::OpError {

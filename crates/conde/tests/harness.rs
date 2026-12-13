@@ -24,6 +24,10 @@ fn main() {
                 a_notification_reaches_its_session_and_its_receipts_map_back_to_the_attempt,
             ),
             (
+                "the_daemons_notifier_does_not_wait_for_a_receipt_after_a_send",
+                the_daemons_notifier_does_not_wait_for_a_receipt_after_a_send,
+            ),
+            (
                 "a_session_that_is_not_published_fails_and_is_not_live",
                 a_session_that_is_not_published_fails_and_is_not_live,
             ),
@@ -57,7 +61,7 @@ mod cases {
     use std::time::{Duration, Instant};
 
     use conde::address::{Address, Kind};
-    use conde::harness::{HarnessNotifier, claude_sessions_dir, doctor_checks};
+    use conde::harness::{HarnessNotifier, RECEIPT_WAIT, claude_sessions_dir, doctor_checks};
     use conde::notify::{Notifier, NotifyOutcome, Receipt, ReceiptStatus};
     use conde_transport::msg_id_for;
     use serde_json::{Value, json};
@@ -255,6 +259,29 @@ mod cases {
         assert!(n.poll_receipts().is_empty(), "nothing else arrived");
         n.forget("att-2");
         assert_eq!(n.mappings(), 0);
+    }
+
+    /// After a send the one-shot notifier waits for the receipt; the daemon's notifier returns
+    /// at once, so the next notification of a burst is not held back.
+    pub fn the_daemons_notifier_does_not_wait_for_a_receipt_after_a_send() {
+        let s = Session::new();
+        let config = s.config();
+        let (frames, _dir) = s.serve(2, |_| Vec::new());
+        let poll_after_send = |mut n: HarnessNotifier, attempt: &str| {
+            assert_eq!(
+                n.notify(&claude(SID), "a note", attempt),
+                NotifyOutcome::Accepted
+            );
+            frames.recv_timeout(Duration::from_secs(5)).unwrap();
+            let start = Instant::now();
+            assert!(n.poll_receipts().is_empty());
+            start.elapsed()
+        };
+        let waited = poll_after_send(HarnessNotifier::new(Some(config.clone())), "att-wait");
+        assert!(waited >= RECEIPT_WAIT * 2 / 3, "{waited:?}");
+        let daemon = HarnessNotifier::new(Some(config)).without_receipt_wait();
+        let waited = poll_after_send(daemon, "att-no-wait");
+        assert!(waited < RECEIPT_WAIT / 3, "{waited:?}");
     }
 
     pub fn a_session_that_is_not_published_fails_and_is_not_live() {

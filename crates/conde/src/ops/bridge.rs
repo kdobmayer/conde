@@ -5,8 +5,10 @@
 //! only their own attempt; the notification follows its latest attempt.
 //! Accepted (no receipt yet) and held stay revisable; delivered, denied,
 //! refused, expired, dropped, failed and abandoned close the attempt for good.
-//! expired / dropped / failed retry with a fresh attempt after the backoff;
-//! denied / refused end the notification.
+//! expired / dropped / failed retry with a fresh attempt after the backoff, which
+//! doubles with every failure at the same binding; denied / refused end the
+//! notification. A Claude session or mailbox that is not among the host's live
+//! endpoints gets no attempt: its notifications wait until it is back.
 //!
 //! Ownership: an attempt is settled only by the bridge (host + instance) that
 //! claimed it. Fencing: in cloud mode a newer instance of a host's bridge
@@ -20,8 +22,11 @@ use super::channels;
 use super::messages::{MsgRow, msg_by_id};
 use crate::address::Kind;
 use crate::dispatch::{Ctx, OpResult, bad_request, forbidden, opt_i64, opt_str, str_param};
-use crate::store::topics;
+use crate::store::{EndpointRow, topics};
 use crate::util::new_ulid;
+
+/// The backoff stops growing after this many doublings (30 s becomes 8 min).
+const MAX_DOUBLINGS: i64 = 4;
 
 const TERMINAL: &[&str] = &[
     "delivered",
@@ -281,9 +286,10 @@ pub fn fence(ctx: &Ctx, body: &Value) -> OpResult<Value> {
 }
 
 /// `bridge.endpoints`: the bridge's full set of live endpoints: harness endpoints from a v1
-/// host, mailbox endpoints from a host migrated to v2. Holds on a Claude session or a mailbox
-/// that is no longer live are abandoned and re-attempted (Codex threads are not enumerable, so
-/// their holds are left alone).
+/// host or the local daemon, mailbox endpoints from a host migrated to v2. Holds on a Claude
+/// session or a mailbox that is no longer live are abandoned and wait for its return (Codex
+/// threads are not enumerable, so their holds are left alone); what waits for an endpoint that
+/// is new in the set is due at once.
 pub fn endpoints(ctx: &Ctx, body: &Value) -> OpResult<Value> {
     let me = instance(ctx)?;
     ensure_not_fenced(ctx, me)?;
@@ -307,9 +313,18 @@ pub fn endpoints(ctx: &Ctx, body: &Value) -> OpResult<Value> {
         }
         live.push((kind, target));
     }
+    let before = ctx.db.endpoint_rows()?;
     ctx.db
         .replace_endpoints(&ctx.p.host, me, &live, &ctx.now_iso())?;
     ctx.db.announce(topics::FLEET);
+    for (kind, target) in &live {
+        let known =
+            |e: &EndpointRow| e.host == ctx.p.host && e.kind == *kind && e.target == *target;
+        if !before.iter().any(known) {
+            ctx.db.retry_now(&ctx.p.host, kind, target, ctx.now_ms)?;
+            ctx.db.wake_host(&ctx.p.host);
+        }
+    }
     super::machines::probe(ctx, &live)?;
     let why = if ctx.mailbox_only {
         "recipient offline"
@@ -519,7 +534,11 @@ fn apply(
             "delivered" => ("delivered", None),
             "denied" | "refused" => (outcome, None),
             "abandoned" => ("pending", Some(ctx.now_ms)),
-            _ => ("pending", Some(ctx.now_ms + ctx.retry_ms)),
+            _ => {
+                let doublings =
+                    (ctx.db.failed_attempts(&notification_id)? - 1).clamp(0, MAX_DOUBLINGS);
+                ("pending", Some(ctx.now_ms + (ctx.retry_ms << doublings)))
+            }
         };
         ctx.db.settle_notification(&notification_id, status, next)?;
     }

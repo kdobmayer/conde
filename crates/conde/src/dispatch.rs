@@ -19,8 +19,11 @@ use crate::store::{Mode, Store, StoreError, Tx};
 use crate::util::{iso_from_ms, now_ms, sha256_hex};
 
 /// Seconds-scale backoff before a failed / expired / dropped notification
-/// gets a fresh attempt.
+/// gets its second attempt; it doubles with further failures.
 pub const NOTIFY_RETRY_MS: i64 = 30_000;
+
+/// Attempts looked at per step while old failed ones are removed after a start.
+const PRUNE_STEP: i64 = 2000;
 
 /// Who is on the other end of a connection, as established by the transport
 /// (never by the request): in local mode the socket's OS user on this host.
@@ -345,6 +348,23 @@ impl Dispatcher {
         let out = f(&*tx)?;
         tx.commit()?;
         Ok(out)
+    }
+
+    /// Removes the failed attempts among the next [`PRUNE_STEP`] after `after`, in a short
+    /// transaction of its own; the position to go on from, None at the end.
+    pub fn prune_failed(&self, after: i64) -> anyhow::Result<Option<i64>> {
+        self.with_tx(|tx| Ok(tx.prune_failed(after, PRUNE_STEP)?))
+    }
+
+    /// Whether the live endpoints stored for `host` differ from `live` as (kind, target): a read.
+    pub fn endpoints_differ(&self, host: &str, live: &[(&str, &str)]) -> Result<bool, StoreError> {
+        let rows = self.with_conn(|tx| tx.endpoint_rows())?;
+        let stored: BTreeSet<(&str, &str)> = rows
+            .iter()
+            .filter(|e| e.host == host)
+            .map(|e| (e.kind.as_str(), e.target.as_str()))
+            .collect();
+        Ok(stored != live.iter().copied().collect())
     }
 
     /// Whether the store answers.

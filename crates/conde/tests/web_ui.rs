@@ -2859,6 +2859,8 @@ async fn the_event_socket_says_when_the_board_changed(d: Arc<Dispatcher>) {
 
     // A bridge outcome on another connection reaches the browser as a delivery change.
     let bridge = ui.d.bridge_principal(&c.k);
+    let live = json!({"endpoints": [{"kind": "claude", "target": "sess-worker"}]});
+    ui.op(&bridge, "", "bridge.endpoints", live).await;
     let claim = ui.op(&bridge, "", "bridge.claim", json!({})).await;
     let attempt = claim["jobs"][0]["attempt_id"].as_str().unwrap().to_string();
     // Everything up to the claim is announced and consumed first, so the next frame can only

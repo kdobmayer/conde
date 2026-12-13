@@ -650,19 +650,13 @@ fn a_session_that_stops_gives_its_hold_back_to_the_board() {
     wait_sent(&a, "codex", ALICE, &id, "held");
 
     // The session ends: the hold is abandoned (recipient offline, no session detail on the
-    // wire) and the re-attempt finds no session.
+    // wire) and nothing is tried while it is away.
     let session_file = b
         .root
         .join(format!("claude/sessions/{}.json", std::process::id()));
     let saved = std::fs::read(&session_file).unwrap();
     std::fs::remove_file(&session_file).unwrap();
-    wait_sent(
-        &a,
-        "codex",
-        ALICE,
-        &id,
-        "retrying after failed (recipient offline)",
-    );
+    wait_sent(&a, "codex", ALICE, &id, "waiting (recipient offline)");
     let attempts = cloud.attempts(id.trim_start_matches("shared:"));
     assert_eq!(
         (attempts[0].1.as_str(), attempts[0].2.as_deref()),
@@ -672,6 +666,59 @@ fn a_session_that_stops_gives_its_hold_back_to_the_board() {
     std::fs::write(&session_file, saved).unwrap();
     carol.wait_frames(&id, 2);
     wait_sent(&a, "codex", ALICE, &id, "notified");
+}
+
+/// Endpoint rows that a late write of another replica left behind a live connection are
+/// recorded again after the next answered ping: the recipient gets its message with no
+/// reconnect of its bridge.
+#[cfg(unix)]
+#[test]
+fn endpoint_rows_overwritten_behind_a_live_connection_are_repaired_at_a_ping() {
+    let cloud = Cloud::start(ServerConfig {
+        ping_interval: Duration::from_millis(300),
+        ..test_config()
+    });
+    let mut a = Host::new("ann", "host-a");
+    let mut b = Host::new("ben", "host-b");
+    let carol = FakeClaude::start(&b, "s-carol");
+    cloud.enroll(&a);
+    cloud.enroll(&b);
+    let (sa, sb) = (a.sock(), b.sock());
+    cloud.join(&mut a, "daemon.log", &sa, &[]);
+    cloud.join(&mut b, "daemon.log", &sb, &[]);
+    a.ok(Some("codex"), ALICE, &["register", "alice"]);
+    b.ok(Some("claude"), CAROL, &["register", "carol"]);
+    cloud.publish(&a, &sa, "alice");
+    cloud.publish(&b, &sb, "carol");
+    let host = wait_for("the endpoint of carol's host", || {
+        let rows = cloud.d.with_conn(|tx| tx.endpoint_rows()).unwrap();
+        rows.into_iter()
+            .find(|e| e.host.ends_with("host-b"))
+            .map(|e| e.host)
+    });
+    let instance = cloud.d.with_conn(|tx| tx.active_bridges(&host)).unwrap();
+    cloud
+        .d
+        .with_tx(|tx| Ok(tx.replace_endpoints(&host, &instance[0], &[], "t")?))
+        .unwrap();
+    let id = queued_id(&a.ok(
+        Some("codex"),
+        ALICE,
+        &[
+            "send",
+            "--board",
+            "shared",
+            "ben/carol",
+            "after the overwrite",
+        ],
+    ));
+    carol.wait_frames(&id, 1);
+    let doctor = b.ok(None, &[], &["doctor"]);
+    assert!(
+        doctor.contains("1 connection(s) since start"),
+        "{doctor}\n{}",
+        b.log("daemon.log")
+    );
 }
 
 /// A host that has not migrated keeps its v1 bridge (`--v1-bridge`, its names on the server)

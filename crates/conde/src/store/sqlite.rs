@@ -66,6 +66,9 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
     ("publications", "kind", "TEXT"),
 ];
 
+/// Free pages (4 KiB each) below which a file is never compacted.
+const MIN_FREE_PAGES: i64 = 4096;
+
 pub struct SqliteStore {
     conn: Mutex<Connection>,
     signal: PendingSignal,
@@ -91,6 +94,20 @@ impl SqliteStore {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         Ok(SqliteStore::with(conn))
+    }
+
+    /// Rebuilds the file without its free pages when they are more than half of it; whether it
+    /// did. Takes time by the data kept, not by the file's size.
+    pub fn compact(&self) -> StoreResult<bool> {
+        self.with_connection(|c| {
+            let pages = |name| c.pragma_query_value(None, name, |r| r.get::<_, i64>(0));
+            let (free, all) = (pages("freelist_count")?, pages("page_count")?);
+            if free <= MIN_FREE_PAGES || free * 2 <= all {
+                return Ok(false);
+            }
+            c.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            Ok(true)
+        })
     }
 
     /// The raw connection, between transactions (tests inject faults through it).
@@ -170,6 +187,7 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
     }
     conn.execute_batch(
         "CREATE INDEX IF NOT EXISTS attempts_by_instance ON attempts(bridge_instance, status);
+         CREATE INDEX IF NOT EXISTS attempts_open ON attempts(notification_id) WHERE status IN ('held', 'dispatching', 'accepted');
          CREATE INDEX IF NOT EXISTS credentials_by_host ON device_credentials(host_id);
          CREATE INDEX IF NOT EXISTS notifications_by_recipient ON notifications(recipient_agent_id);
          CREATE UNIQUE INDEX IF NOT EXISTS mcp_grants_by_code ON mcp_grants(code_digest) WHERE code_digest IS NOT NULL;
@@ -1727,6 +1745,9 @@ impl Tx for SqliteTx<'_> {
             "SELECT n.notification_id, n.message_id, n.recipient_agent_id, n.kind
              FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
              WHERE n.status = 'pending' AND n.next_attempt_at <= ?1 AND a.host_id = ?2
+               AND (a.address_kind NOT IN ('claude', 'mailbox')
+                    OR EXISTS (SELECT 1 FROM endpoints e
+                               WHERE e.host_id = a.host_id AND e.kind = a.address_kind AND e.target = a.address_target))
              ORDER BY n.next_attempt_at, n.rowid LIMIT ?3",
             params![now, host, limit],
             |r| {
@@ -1847,6 +1868,42 @@ impl Tx for SqliteTx<'_> {
         )? > 0)
     }
 
+    fn retry_now(&self, host: &str, kind: &str, target: &str, now: i64) -> StoreResult<()> {
+        self.exec(
+            "UPDATE notifications SET next_attempt_at = ?4
+             WHERE status = 'pending' AND next_attempt_at > ?4 AND recipient_agent_id IN
+               (SELECT agent_id FROM agents WHERE host_id = ?1 AND address_kind = ?2 AND address_target = ?3)",
+            params![host, kind, target, now],
+        )?;
+        Ok(())
+    }
+
+    fn failed_attempts(&self, notification_id: &str) -> StoreResult<i64> {
+        self.one(
+            "SELECT COUNT(*) FROM notifications n JOIN agents a ON a.agent_id = n.recipient_agent_id
+             JOIN attempts t ON t.notification_id = n.notification_id
+             WHERE n.notification_id = ?1 AND t.status IN ('failed', 'expired', 'dropped')
+               AND t.target_binding_version = a.binding_version AND t.bridge_instance <> 'slack'",
+            [notification_id],
+            one_col,
+        )
+    }
+
+    fn prune_failed(&self, after: i64, limit: i64) -> StoreResult<Option<i64>> {
+        let end: Option<i64> = self.one(
+            "SELECT MAX(rowid) FROM (SELECT rowid FROM attempts WHERE rowid > ?1 ORDER BY rowid LIMIT ?2)",
+            params![after, limit],
+            one_col,
+        )?;
+        if let Some(end) = end {
+            self.exec(
+                "DELETE FROM attempts WHERE rowid > ?1 AND rowid <= ?2 AND status = 'failed' AND bridge_instance <> 'slack'",
+                params![after, end],
+            )?;
+        }
+        Ok(end)
+    }
+
     fn settle_notification(
         &self,
         id: &str,
@@ -1952,7 +2009,7 @@ impl Tx for SqliteTx<'_> {
                     n.notification_id, n.message_id, n.recipient_agent_id
              FROM attempts t JOIN notifications n ON n.notification_id = t.notification_id
              JOIN agents a ON a.agent_id = n.recipient_agent_id
-             WHERE (t.status IN ('held', 'dispatching') OR (t.status = 'accepted' AND n.status = 'notified'))
+             WHERE t.status IN ('held', 'dispatching', 'accepted') AND (t.status <> 'accepted' OR n.status = 'notified')
                AND n.status IN ('pending', 'dispatching', 'notified', 'held')
                AND (a.host_id = ?2 OR a.host_id IS NULL)
                AND (t.bridge_instance <> ?1 OR t.target_binding_version <> a.binding_version)
